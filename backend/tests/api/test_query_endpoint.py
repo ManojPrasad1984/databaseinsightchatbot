@@ -16,12 +16,13 @@ class FakeSession:
     def __init__(self, source, global_slot=True):
         self.source = source
         self.global_slot = global_slot
+        self.info = {}
         self.statement = None
         self.statements = []
         self.lock_statement = None
         self.records = []
 
-    async def execute(self, statement):
+    async def execute(self, statement, params=None):
         self.statement = statement
         self.statements.append(statement)
         result = MagicMock()
@@ -170,12 +171,16 @@ def test_query_endpoint_returns_429_when_shared_query_slots_are_full():
         app.dependency_overrides[get_current_user] = current_user_override
         app.dependency_overrides[get_db_session] = session_override
         try:
-            transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-                response = await client.post(
-                    "/api/v1/queries",
-                    json={"data_source_id": str(session.source.id), "question": "Show customers"},
-                )
+            with patch(
+                "app.api.v1.endpoints.queries.acquire_tenant_query_slot",
+                new=AsyncMock(return_value=True),
+            ):
+                transport = httpx.ASGITransport(app=app)
+                async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                    response = await client.post(
+                        "/api/v1/queries",
+                        json={"data_source_id": str(session.source.id), "question": "Show customers"},
+                    )
         finally:
             app.dependency_overrides.clear()
 
@@ -222,7 +227,7 @@ def test_query_endpoint_enforces_tenant_query_rate_limit():
         assert response.headers["retry-after"] == "60"
         assert "rate limit" in response.json()["detail"]
         assert session.records == []
-        assert "pg_try_advisory_xact_lock" in str(session.lock_statement[0])
+        assert session.lock_statement is None
 
     asyncio.run(run())
 

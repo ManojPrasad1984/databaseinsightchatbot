@@ -49,4 +49,8 @@ async def acquire_tenant_query_slot(
     ).returning(table.c.tenant_id)
 
     result = await session.execute(statement)
-    return result.scalar_one_or_none() is not None
+    admitted = result.scalar_one_or_none() is not None
+    # Keep this short transaction separate so the tenant counter's row lock
+    # does not serialize that tenant's entire model and source-query workload.
+    await session.commit()
+    return admitted

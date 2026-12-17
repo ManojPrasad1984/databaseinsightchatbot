@@ -15,6 +15,7 @@ def test_tenant_rate_slot_uses_atomic_postgresql_upsert():
         result = MagicMock()
         result.scalar_one_or_none.return_value = tenant_id
         session.execute = AsyncMock(return_value=result)
+        session.commit = AsyncMock()
 
         acquired = await acquire_tenant_query_slot(session, tenant_id, 30)
 
@@ -25,6 +26,7 @@ def test_tenant_rate_slot_uses_atomic_postgresql_upsert():
         assert "date_trunc" in sql
         assert "request_count" in sql
         assert "RETURNING tenant_query_rate_windows.tenant_id" in sql
+        session.commit.assert_awaited_once()
 
     asyncio.run(run())
 
@@ -35,6 +37,7 @@ def test_tenant_rate_slot_denies_when_window_limit_is_reached():
         result = MagicMock()
         result.scalar_one_or_none.return_value = None
         session.execute = AsyncMock(return_value=result)
+        session.commit = AsyncMock()
 
         assert await acquire_tenant_query_slot(session, uuid4(), 1) is False
 

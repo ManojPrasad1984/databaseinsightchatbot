@@ -7,7 +7,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.query_agent import QueryAgentResult, SchemaQueryAgent
@@ -152,6 +152,22 @@ async def ask_database(
             headers={"Retry-After": "1"},
         )
     async with _query_slots:
+        # Close the identity/source lookup transaction before the rate counter
+        # update so its row lock is not held for the duration of model/SQL work.
+        await session.commit()
+        await _set_tenant_context(session, user.tenant_id)
+        has_tenant_slot = await acquire_tenant_query_slot(
+            session,
+            user.tenant_id,
+            settings.limits.max_queries_per_tenant_per_minute,
+        )
+        await _set_tenant_context(session, user.tenant_id)
+        if not has_tenant_slot:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="This tenant has reached its query rate limit. Try again next minute.",
+                headers={"Retry-After": "60"},
+            )
         has_global_slot = await acquire_global_query_slot(
             session,
             settings.limits.max_concurrent_queries,
@@ -162,18 +178,19 @@ async def ask_database(
                 detail="The query service is at its shared concurrency limit. Try again shortly.",
                 headers={"Retry-After": "1"},
             )
-        has_tenant_slot = await acquire_tenant_query_slot(
-            session,
-            user.tenant_id,
-            settings.limits.max_queries_per_tenant_per_minute,
-        )
-        if not has_tenant_slot:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="This tenant has reached its query rate limit. Try again next minute.",
-                headers={"Retry-After": "60"},
-            )
         return await _run_query(request, user, session, data_source, settings)
+
+
+async def _set_tenant_context(session: AsyncSession, tenant_id: UUID) -> None:
+    """Restore transaction-local PostgreSQL RLS context after a commit."""
+    session.info["tenant_id"] = tenant_id
+    await session.execute(
+        text(
+            "SELECT set_config('app.tenant_id', :tenant_id, true), "
+            "set_config('app.identity_lookup', 'off', true)"
+        ),
+        {"tenant_id": str(tenant_id)},
+    )
 
 
 async def _run_query(

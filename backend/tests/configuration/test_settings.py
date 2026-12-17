@@ -11,6 +11,7 @@ def test_local_configuration_loads():
     assert settings.ai.provider == "mock"
     assert settings.identity.provider == "development"
     assert settings.storage.provider == "local"
+    assert settings.limits.max_queries_per_tenant_per_minute == 30
 
 
 def test_demo_configuration_loads():
