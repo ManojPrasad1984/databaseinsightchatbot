@@ -13,6 +13,7 @@ from app.agents.query_agent import QueryAgentResult, SchemaQueryAgent
 from app.api.authentication import get_current_user
 from app.api.dependencies import get_db_session
 from app.core.settings import get_settings
+from app.infrastructure.database.concurrency import acquire_global_query_slot
 from app.infrastructure.database.models import DataSource, QueryHistory, User
 from app.providers.ai import create_ai_provider
 from app.providers.embeddings import create_embedding_provider
@@ -82,6 +83,16 @@ async def ask_database(
             headers={"Retry-After": "1"},
         )
     async with _query_slots:
+        has_global_slot = await acquire_global_query_slot(
+            session,
+            settings.limits.max_concurrent_queries,
+        )
+        if not has_global_slot:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="The query service is at its shared concurrency limit. Try again shortly.",
+                headers={"Retry-After": "1"},
+            )
         return await _run_query(request, user, session, data_source, settings)
 
 

@@ -1,5 +1,6 @@
 
 import os
+import ssl
 from functools import lru_cache
 
 from dotenv import load_dotenv
@@ -8,6 +9,23 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from app.core.config_loader import PROJECT_ROOT
 from app.core.settings import get_settings
+
+
+def postgresql_connect_args(ssl_mode: str | None, query_timeout_seconds: int) -> dict:
+    """Build secure asyncpg options shared by runtime and migration engines."""
+    if ssl_mode == "disable":
+        ssl_option: bool | ssl.SSLContext = False
+    elif ssl_mode == "require":
+        ssl_option = True
+    elif ssl_mode == "verify-full":
+        ssl_option = ssl.create_default_context()
+    else:
+        raise ValueError("Unsupported PostgreSQL SSL mode.")
+    return {
+        "command_timeout": query_timeout_seconds,
+        "server_settings": {"application_name": "database-insight-ai"},
+        "ssl": ssl_option,
+    }
 
 
 def create_database_engine() -> AsyncEngine:
@@ -55,18 +73,10 @@ def create_database_engine() -> AsyncEngine:
         database=os.getenv("DB_NAME", database.name),
     )
 
-    ssl_mode = database.ssl_mode or "disable"
-
-    if ssl_mode not in {"disable", "require"}:
-        raise ValueError(f"Unsupported PostgreSQL SSL mode: {ssl_mode}")
-
-    connect_args = {
-        "command_timeout": database.query_timeout_seconds,
-        "server_settings": {
-            "application_name": "database-insight-ai"
-        },
-        "ssl": ssl_mode == "require",
-    }
+    connect_args = postgresql_connect_args(
+        database.ssl_mode or "disable",
+        database.query_timeout_seconds,
+    )
 
     engine = create_async_engine(
         database_url,

@@ -28,7 +28,7 @@ class DatabaseConfig(StrictModel):
     username: str | None = None
     password: SecretStr | None = None
     password_env: str | None = None
-    ssl_mode: str | None = None
+    ssl_mode: Literal["disable", "require", "verify-full"] | None = None
     pool_size: int = Field(default=5, ge=1, le=100)
     max_overflow: int = Field(default=5, ge=0, le=100)
     pool_timeout_seconds: int = Field(default=30, ge=1)

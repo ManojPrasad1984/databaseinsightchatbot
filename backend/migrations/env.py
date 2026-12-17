@@ -30,6 +30,7 @@ if str(BACKEND_ROOT) not in sys.path:
 # ---------------------------------------------------------
 
 from app.core.settings import get_settings
+from app.infrastructure.database.engine import postgresql_connect_args
 from app.infrastructure.database.base import Base
 from app.infrastructure.database import models  # noqa: F401
 
@@ -137,6 +138,10 @@ async def run_async_migrations() -> None:
     connectable = create_async_engine(
         get_database_url(),
         poolclass=pool.NullPool,
+        connect_args=postgresql_connect_args(
+            get_settings().database.ssl_mode or "disable",
+            get_settings().database.query_timeout_seconds,
+        ),
     )
 
     try:

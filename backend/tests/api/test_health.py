@@ -1,6 +1,6 @@
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 
@@ -33,7 +33,10 @@ def test_production_readiness_rejects_superuser_or_bypass_rls_role():
 
         app.dependency_overrides[get_db_session] = database_session
         try:
-            with patch("app.api.v1.endpoints.health.get_settings") as get_settings:
+            with (
+                patch("app.api.v1.endpoints.health.get_settings") as get_settings,
+                patch("app.api.v1.endpoints.health.validate_runtime_configuration", new=AsyncMock()),
+            ):
                 get_settings.return_value = MagicMock(
                     environment="production",
                     app=SimpleNamespace(name="Database Insight AI", version="1.0"),
@@ -60,7 +63,10 @@ def test_production_readiness_accepts_restricted_database_role():
 
         app.dependency_overrides[get_db_session] = database_session
         try:
-            with patch("app.api.v1.endpoints.health.get_settings") as get_settings:
+            with (
+                patch("app.api.v1.endpoints.health.get_settings") as get_settings,
+                patch("app.api.v1.endpoints.health.validate_runtime_configuration", new=AsyncMock()),
+            ):
                 get_settings.return_value = MagicMock(
                     environment="production",
                     app=SimpleNamespace(name="Database Insight AI", version="1.0"),

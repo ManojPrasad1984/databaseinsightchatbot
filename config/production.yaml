@@ -6,6 +6,7 @@ ai:
 
 database:
   platform: "postgresql"
+  ssl_mode: "verify-full"
   pool_size: 10
   max_overflow: 10
   query_timeout_seconds: 30

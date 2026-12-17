@@ -4,6 +4,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_db_session
+from app.core.runtime_validation import validate_runtime_configuration
 from app.core.settings import get_settings
 
 router = APIRouter(prefix="/health", tags=["Health"])
@@ -24,6 +25,15 @@ async def readiness_check(
     settings = get_settings()
 
     try:
+        if settings.environment in {"demo", "production"}:
+            try:
+                await validate_runtime_configuration(settings)
+            except RuntimeError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Production identity, AI, TLS, or source-network configuration is incomplete.",
+                ) from exc
+
         result = await session.execute(text("SELECT 1"))
         result.scalar_one()
 

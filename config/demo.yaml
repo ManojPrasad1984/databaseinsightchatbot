@@ -6,6 +6,7 @@ ai:
 
 database:
   platform: "postgresql"
+  ssl_mode: "require"
 
 search:
   provider: "postgresql"

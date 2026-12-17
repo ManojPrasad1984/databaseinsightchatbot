@@ -5,6 +5,7 @@ from fastapi import FastAPI
 
 from app.api.v1.router import api_router
 from app.core.settings import get_settings
+from app.core.runtime_validation import validate_runtime_configuration
 from app.infrastructure.database.engine import get_database_engine
 
 
@@ -18,6 +19,7 @@ async def lifespan(app: FastAPI):
     """
 
     # Startup: initialize the database engine.
+    await validate_runtime_configuration(settings)
     get_database_engine()
 
     yield

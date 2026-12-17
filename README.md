@@ -79,12 +79,12 @@ GitHub Actions runs the backend suite against an ephemeral PostgreSQL service an
 ## Security boundaries
 
 - Query endpoints resolve an active tenant user before reading tenant-owned sources.
-- The API limits in-flight query work per process and returns HTTP 429 with `Retry-After` when all configured slots are occupied.
+- The API limits in-flight work per process and coordinates the configured global query slots across replicas with PostgreSQL transaction-scoped advisory locks; it returns HTTP 429 with `Retry-After` when capacity is full.
 - SQL parsing rejects writes, multiple statements, unsafe constructs, and relations outside the discovered schema; result size and execution time are bounded.
 - Data source connections use read-only transactions where supported and always roll back after the query.
 - API and web containers run as non-root users.
 - Tenant isolation is enforced by ORM/session scoping and PostgreSQL row-level security. In demo and production, readiness verifies the API database role is neither a superuser nor a `BYPASSRLS` role; run migrations with a separate database owner role. Production secret-vault integration remains a deployment requirement.
-- Query concurrency is limited per API process. Multi-replica deployments still need a distributed quota/rate-limit service before treating this limit as a tenant-wide capacity control.
+- Query execution concurrency is globally bounded across API replicas by transaction-scoped PostgreSQL advisory locks. Per-tenant rate limits and cost budgets are still not implemented.
 
 ## Production implementation boundaries
 

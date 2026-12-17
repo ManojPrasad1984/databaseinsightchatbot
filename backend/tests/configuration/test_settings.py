@@ -28,6 +28,7 @@ def test_production_configuration_loads():
     assert settings.environment == "production"
     assert settings.ai.provider == "azure_openai"
     assert settings.identity.provider == "entra"
+    assert settings.database.ssl_mode == "verify-full"
 
 
 def test_invalid_environment_is_rejected():

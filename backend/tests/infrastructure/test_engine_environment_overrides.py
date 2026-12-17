@@ -1,3 +1,5 @@
+import ssl
+
 from sqlalchemy.engine import URL
 
 from app.infrastructure.database import engine as database_engine
@@ -27,3 +29,11 @@ def test_create_engine_uses_container_database_overrides(monkeypatch):
     assert url.database == "platform_db"
     assert url.username == "platform_user"
     assert url.password == "test-secret"
+
+
+def test_verify_full_mode_enforces_certificate_and_hostname_validation():
+    connect_args = database_engine.postgresql_connect_args("verify-full", 30)
+
+    assert isinstance(connect_args["ssl"], ssl.SSLContext)
+    assert connect_args["ssl"].verify_mode == ssl.CERT_REQUIRED
+    assert connect_args["ssl"].check_hostname is True

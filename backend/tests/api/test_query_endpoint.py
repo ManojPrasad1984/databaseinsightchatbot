@@ -13,9 +13,11 @@ from app.main import app
 
 
 class FakeSession:
-    def __init__(self, source):
+    def __init__(self, source, global_slot=True):
         self.source = source
+        self.global_slot = global_slot
         self.statement = None
+        self.lock_statement = None
         self.records = []
 
     async def execute(self, statement):
@@ -23,6 +25,10 @@ class FakeSession:
         result = MagicMock()
         result.scalar_one_or_none.return_value = self.source
         return result
+
+    async def scalar(self, statement, params=None):
+        self.lock_statement = (statement, params)
+        return self.global_slot
 
     def add(self, record):
         self.records.append(record)
@@ -134,8 +140,41 @@ def test_query_endpoint_runs_and_persists_a_tenant_scoped_query():
         assert history.data_source_id == source_id
         assert history.generated_sql == "SELECT COUNT(*) FROM customers"
         assert "data_sources.tenant_id" in str(session.statement)
+        assert "pg_try_advisory_xact_lock" in str(session.lock_statement[0])
         engine.dispose.assert_awaited_once()
         model.aclose.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+def test_query_endpoint_returns_429_when_shared_query_slots_are_full():
+    async def run():
+        tenant_id = uuid4()
+        user = User(id=uuid4(), tenant_id=tenant_id, identity_provider="local", is_active=True)
+        session = FakeSession(_source(tenant_id, uuid4()), global_slot=False)
+
+        async def current_user_override():
+            return user
+
+        async def session_override():
+            yield session
+
+        app.dependency_overrides[get_current_user] = current_user_override
+        app.dependency_overrides[get_db_session] = session_override
+        try:
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                response = await client.post(
+                    "/api/v1/queries",
+                    json={"data_source_id": str(session.source.id), "question": "Show customers"},
+                )
+        finally:
+            app.dependency_overrides.clear()
+
+        assert response.status_code == 429
+        assert response.headers["retry-after"] == "1"
+        assert session.records == []
+        assert session.lock_statement is not None
 
     asyncio.run(run())
 
