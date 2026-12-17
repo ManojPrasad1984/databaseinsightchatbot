@@ -81,6 +81,7 @@ class TelemetryConfig(StrictModel):
     provider: Literal["console", "application_insights"]
     enabled: bool = True
     connection_string: SecretStr | None = None
+    sampling_ratio: float = Field(default=0.05, ge=0.0, le=1.0)
 
 
 class SecurityConfig(StrictModel):

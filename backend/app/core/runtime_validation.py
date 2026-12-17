@@ -24,6 +24,13 @@ async def validate_runtime_configuration(
         settings.identity.audience_env
     ):
         raise RuntimeError("Microsoft Entra issuer and audience settings are required.")
+    if (
+        settings.telemetry.enabled
+        and settings.telemetry.provider == "application_insights"
+        and not settings.telemetry.connection_string
+        and not environment.get("APPLICATIONINSIGHTS_CONNECTION_STRING", "").strip()
+    ):
+        raise RuntimeError("Application Insights connection string is required.")
 
     selected_provider = environment.get("AI_PROVIDER", settings.ai.provider).strip().lower()
     if selected_provider != settings.ai.provider or selected_provider not in {

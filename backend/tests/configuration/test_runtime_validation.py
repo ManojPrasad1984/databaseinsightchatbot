@@ -21,6 +21,7 @@ def _valid_environment():
         "AZURE_OPENAI_DEPLOYMENT": "analytics-deployment",
         "ENTRA_DIRECTORY_TENANT_ID": "11111111-1111-1111-1111-111111111111",
         "ENTRA_API_AUDIENCE": "api://database-insight-ai",
+        "APPLICATIONINSIGHTS_CONNECTION_STRING": "InstrumentationKey=00000000-0000-0000-0000-000000000000;IngestionEndpoint=https://example.invalid",
     }
 
 
@@ -56,6 +57,14 @@ def test_production_runtime_rejects_missing_entra_settings():
     del environment["ENTRA_API_AUDIENCE"]
 
     with pytest.raises(RuntimeError, match="Entra issuer and audience"):
+        asyncio.run(validate_runtime_configuration(_production_settings(), environment))
+
+
+def test_production_runtime_rejects_missing_application_insights_connection_string():
+    environment = _valid_environment()
+    del environment["APPLICATIONINSIGHTS_CONNECTION_STRING"]
+
+    with pytest.raises(RuntimeError, match="Application Insights"):
         asyncio.run(validate_runtime_configuration(_production_settings(), environment))
 
 
