@@ -1,0 +1,117 @@
+import pytest
+from sqlglot import parse_one
+
+from app.security.sql_validation import SQLValidationError, validate_read_query
+
+
+@pytest.mark.parametrize(
+    ("dialect", "query"),
+    [
+        ("postgresql", "SELECT id FROM customers"),
+        ("sqlserver", "SELECT TOP 10 [id] FROM [dbo].[customers]"),
+        ("mysql", "SELECT `id` FROM `customers`"),
+        ("oracle", "SELECT id FROM customers"),
+        ("postgresql", "WITH recent AS (SELECT id FROM events) SELECT id FROM recent"),
+        ("mysql", "SELECT id FROM a UNION SELECT id FROM b"),
+    ],
+)
+def test_read_queries_are_normalized_and_bounded(dialect, query):
+    result = validate_read_query(query, dialect, max_rows=50)
+
+    assert result.row_limit == 50
+    assert (
+        "LIMIT 50" in result.sql.upper()
+        or "FETCH FIRST 50 ROWS ONLY" in result.sql.upper()
+        or "TOP 10" in result.sql.upper()
+    )
+    assert parse_one(result.sql, read=result.dialect)
+
+
+@pytest.mark.parametrize(
+    ("dialect", "query"),
+    [
+        ("postgresql", "UPDATE customers SET name = 'x'"),
+        ("postgresql", "DELETE FROM customers"),
+        ("mysql", "INSERT INTO customers (id) VALUES (1)"),
+        ("oracle", "CREATE TABLE x (id INT)"),
+        ("sqlserver", "EXEC xp_cmdshell 'whoami'"),
+        ("postgresql", "SELECT * INTO backup FROM customers"),
+        ("postgresql", "SELECT * FROM customers FOR UPDATE"),
+        ("postgresql", "SELECT pg_sleep(30)"),
+        ("mysql", "SELECT SLEEP(30)"),
+        ("postgresql", "SELECT 1; DELETE FROM customers"),
+    ],
+)
+def test_unsafe_queries_are_rejected(dialect, query):
+    with pytest.raises(SQLValidationError):
+        validate_read_query(query, dialect)
+
+
+def test_excessively_long_query_is_rejected_before_parsing():
+    with pytest.raises(SQLValidationError, match="maximum allowed length"):
+        validate_read_query("SELECT 1 " + (" " * 65_536), "postgresql")
+
+
+def test_existing_limit_is_clamped_to_application_limit():
+    result = validate_read_query("SELECT id FROM customers LIMIT 9000", "postgresql", 100)
+
+    assert "LIMIT 100" in result.sql.upper()
+
+
+def test_existing_smaller_limit_is_preserved():
+    result = validate_read_query("SELECT id FROM customers LIMIT 10", "postgresql", 100)
+
+    assert "LIMIT 10" in result.sql.upper()
+
+
+def test_sql_server_top_limit_is_clamped():
+    result = validate_read_query("SELECT TOP 9000 [id] FROM [dbo].[customers]", "sqlserver", 100)
+
+    assert "TOP 100" in result.sql.upper()
+
+
+@pytest.mark.parametrize("query", ["", "   ", "SELECT 1; SELECT 2"])
+def test_empty_or_multiple_statements_are_rejected(query):
+    with pytest.raises(SQLValidationError):
+        validate_read_query(query, "postgresql")
+
+
+def test_unknown_dialect_is_rejected():
+    with pytest.raises(SQLValidationError, match="Unsupported SQL dialect"):
+        validate_read_query("SELECT 1", "sqlite")
+
+
+def test_non_positive_row_limit_is_rejected():
+    with pytest.raises(ValueError, match="positive"):
+        validate_read_query("SELECT 1", "postgresql", 0)
+
+
+def test_allowed_relations_are_enforced_through_common_table_expressions():
+    result = validate_read_query(
+        "WITH recent AS (SELECT id FROM public.customers) SELECT id FROM recent",
+        "postgresql",
+        allowed_relations=(("customers", "public"),),
+    )
+
+    assert "FROM recent" in result.sql
+
+
+@pytest.mark.parametrize(
+    ("query", "allowed"),
+    [
+        ("SELECT id FROM payroll", (("customers", "public"),)),
+        ("SELECT id FROM private.customers", (("customers", "public"),)),
+        (
+            "SELECT id FROM warehouse.dbo.customers",
+            (("customers", "dbo"),),
+        ),
+        (
+            "SELECT id FROM customers",
+            (("customers", "public"), ("customers", "archive")),
+        ),
+    ],
+)
+def test_relations_outside_discovered_schema_are_rejected(query, allowed):
+    dialect = "sqlserver" if "warehouse." in query else "postgresql"
+    with pytest.raises(SQLValidationError):
+        validate_read_query(query, dialect, allowed_relations=allowed)

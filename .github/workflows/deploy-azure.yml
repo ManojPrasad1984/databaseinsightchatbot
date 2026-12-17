@@ -1,0 +1,152 @@
+name: Deploy to Azure Container Apps
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: database-insight-production-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      ACR_NAME: ${{ vars.ACR_NAME }}
+      RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+      API_CONTAINER_APP: ${{ vars.API_CONTAINER_APP }}
+      WEB_CONTAINER_APP: ${{ vars.WEB_CONTAINER_APP }}
+      MIGRATION_JOB: ${{ vars.MIGRATION_JOB }}
+      VITE_ENTRA_CLIENT_ID: ${{ vars.VITE_ENTRA_CLIENT_ID }}
+      VITE_ENTRA_API_SCOPE: ${{ vars.VITE_ENTRA_API_SCOPE }}
+      DATA_SOURCE_ALLOWED_ENDPOINTS: ${{ vars.DATA_SOURCE_ALLOWED_ENDPOINTS }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate deployment settings
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID ACR_NAME RESOURCE_GROUP API_CONTAINER_APP WEB_CONTAINER_APP MIGRATION_JOB VITE_ENTRA_CLIENT_ID VITE_ENTRA_API_SCOPE DATA_SOURCE_ALLOWED_ENDPOINTS; do
+            if [[ -z "${!name}" ]]; then
+              echo "Required production environment variable is missing: $name" >&2
+              exit 1
+            fi
+          done
+
+      - name: Sign in to Azure with workload identity
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Install Container Apps CLI extension
+        run: az extension add --name containerapp --upgrade
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build and publish release images
+        id: images
+        shell: bash
+        run: |
+          set -euo pipefail
+          login_server="$(az acr show --name "$ACR_NAME" --query loginServer --output tsv)"
+          az acr login --name "$ACR_NAME"
+          api_image="$login_server/database-insight-api:$GITHUB_SHA"
+          web_image="$login_server/database-insight-web:$GITHUB_SHA"
+          docker buildx build --platform linux/amd64 --push \
+            --file infrastructure/docker/backend.Dockerfile --tag "$api_image" .
+          docker buildx build --platform linux/amd64 --push \
+            --file infrastructure/docker/frontend.Dockerfile \
+            --build-arg "VITE_ENTRA_CLIENT_ID=$VITE_ENTRA_CLIENT_ID" \
+            --build-arg "VITE_ENTRA_API_SCOPE=$VITE_ENTRA_API_SCOPE" \
+            --tag "$web_image" .
+          echo "api_image=$api_image" >> "$GITHUB_OUTPUT"
+          echo "web_image=$web_image" >> "$GITHUB_OUTPUT"
+
+      - name: Run the reviewed database migrations
+        id: migrate
+        shell: bash
+        env:
+          API_IMAGE: ${{ steps.images.outputs.api_image }}
+        run: |
+          set -euo pipefail
+          az containerapp job update \
+            --name "$MIGRATION_JOB" \
+            --resource-group "$RESOURCE_GROUP" \
+            --image "$API_IMAGE" \
+            --output none
+          execution="$(az containerapp job start \
+            --name "$MIGRATION_JOB" \
+            --resource-group "$RESOURCE_GROUP" \
+            --query name --output tsv)"
+          if [[ -z "$execution" ]]; then
+            echo "Azure did not return a migration execution name." >&2
+            exit 1
+          fi
+          for attempt in $(seq 1 80); do
+            status="$(az containerapp job execution show \
+              --name "$MIGRATION_JOB" \
+              --resource-group "$RESOURCE_GROUP" \
+              --job-execution-name "$execution" \
+              --query properties.status --output tsv)"
+            case "$status" in
+              Succeeded) echo "Database migrations completed."; exit 0 ;;
+              Failed|Stopped|Degraded)
+                echo "Database migration job ended with status: $status" >&2
+                exit 1
+                ;;
+            esac
+            sleep 15
+          done
+          echo "Database migration job did not finish within 20 minutes." >&2
+          exit 1
+
+      - name: Roll out API and web images
+        shell: bash
+        env:
+          API_IMAGE: ${{ steps.images.outputs.api_image }}
+          WEB_IMAGE: ${{ steps.images.outputs.web_image }}
+        run: |
+          set -euo pipefail
+          az containerapp update \
+            --name "$API_CONTAINER_APP" \
+            --resource-group "$RESOURCE_GROUP" \
+            --image "$API_IMAGE" \
+            --set-env-vars "DATA_SOURCE_ALLOWED_ENDPOINTS=$DATA_SOURCE_ALLOWED_ENDPOINTS" \
+            --output none
+          az containerapp update \
+            --name "$WEB_CONTAINER_APP" \
+            --resource-group "$RESOURCE_GROUP" \
+            --image "$WEB_IMAGE" \
+            --set-env-vars "API_UPSTREAM=http://$API_CONTAINER_APP" \
+            --output none
+
+      - name: Verify public web and API readiness
+        shell: bash
+        run: |
+          set -euo pipefail
+          web_fqdn="$(az containerapp show \
+            --name "$WEB_CONTAINER_APP" \
+            --resource-group "$RESOURCE_GROUP" \
+            --query properties.configuration.ingress.fqdn \
+            --output tsv)"
+          if [[ -z "$web_fqdn" ]]; then
+            echo "The web Container App has no external ingress hostname." >&2
+            exit 1
+          fi
+          curl --fail --silent --show-error --retry 18 --retry-all-errors \
+            --retry-delay 10 "https://$web_fqdn/" --output /dev/null
+          curl --fail --silent --show-error --retry 18 --retry-all-errors \
+            --retry-delay 10 "https://$web_fqdn/api/v1/health/ready" --output /dev/null

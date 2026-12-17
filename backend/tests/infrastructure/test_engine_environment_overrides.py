@@ -1,0 +1,29 @@
+from sqlalchemy.engine import URL
+
+from app.infrastructure.database import engine as database_engine
+
+
+def test_create_engine_uses_container_database_overrides(monkeypatch):
+    captured = {}
+
+    def fake_create_async_engine(url, **kwargs):
+        captured["url"] = url
+        captured["kwargs"] = kwargs
+        return object()
+
+    monkeypatch.setenv("POSTGRES_PASSWORD", "test-secret")
+    monkeypatch.setenv("DB_HOST", "postgres")
+    monkeypatch.setenv("DB_PORT", "5544")
+    monkeypatch.setenv("DB_NAME", "platform_db")
+    monkeypatch.setenv("DB_USERNAME", "platform_user")
+    monkeypatch.setattr(database_engine, "create_async_engine", fake_create_async_engine)
+
+    database_engine.create_database_engine()
+
+    url = captured["url"]
+    assert isinstance(url, URL)
+    assert url.host == "postgres"
+    assert url.port == 5544
+    assert url.database == "platform_db"
+    assert url.username == "platform_user"
+    assert url.password == "test-secret"

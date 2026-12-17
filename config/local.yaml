@@ -1,0 +1,39 @@
+﻿app:
+  debug: true
+
+ai:
+  provider: "mock"
+
+database:
+  platform: "postgresql"
+  driver: "postgresql+asyncpg"
+  host: "localhost"
+  port: 5432
+  name: "database_insight"
+  username: "database_insight_app"
+  password_env: "POSTGRES_PASSWORD"
+  ssl_mode: "disable"
+
+search:
+  provider: "postgresql"
+  vector_enabled: true
+
+cache:
+  provider: "memory"
+
+queue:
+  provider: "local"
+
+storage:
+  provider: "local"
+  local_path: "./data"
+
+identity:
+  provider: "development"
+
+telemetry:
+  provider: "console"
+
+security:
+  allow_mock_ai: true
+  allow_development_identity: true

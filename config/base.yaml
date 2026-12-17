@@ -1,0 +1,63 @@
+﻿app:
+  name: "Database Insight AI"
+  version: "0.1.0"
+  debug: false
+
+api:
+  host: "0.0.0.0"
+  port: 8000
+  prefix: "/api/v1"
+
+database:
+  platform: "postgresql"
+  driver: "postgresql+asyncpg"
+  host: "localhost"
+  port: 5432
+  name: "database_insight"
+  username: "database_insight_app"
+  password_env: "POSTGRES_PASSWORD"
+  ssl_mode: "disable"
+  pool_size: 5
+  max_overflow: 5
+  pool_timeout_seconds: 30
+  query_timeout_seconds: 30
+
+ai:
+  provider: "mock"
+  model: "development-placeholder"
+  temperature: 0.0
+  max_tokens: 2000
+  request_timeout_seconds: 60
+
+search:
+  provider: "postgresql"
+  vector_enabled: true
+
+cache:
+  provider: "memory"
+
+queue:
+  provider: "local"
+
+storage:
+  provider: "local"
+  local_path: "./data"
+
+identity:
+  provider: "development"
+
+telemetry:
+  provider: "console"
+  enabled: true
+
+security:
+  enforce_read_only_queries: true
+  require_sql_validation: true
+  allow_mock_ai: true
+  allow_development_identity: true
+  allowed_source_endpoints: []
+
+limits:
+  max_query_rows: 1000
+  max_concurrent_queries: 5
+  max_report_size_mb: 20

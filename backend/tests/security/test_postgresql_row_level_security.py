@@ -1,0 +1,118 @@
+from datetime import datetime, timezone
+from uuid import uuid4
+
+import asyncio
+import pytest
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+
+from app.infrastructure.database.engine import get_database_engine
+
+
+class _RollbackRlsFixture(Exception):
+    """Force rollback of temporary rows created by the integration check."""
+
+
+def test_postgresql_runtime_role_enforces_tenant_row_security():
+    engine = get_database_engine()
+
+    async def run_and_dispose():
+        try:
+            await _verify_row_security(engine)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(run_and_dispose())
+
+
+async def _verify_row_security(engine):
+    async with engine.connect() as connection:
+        bypasses_rls = (
+            await connection.execute(
+                text("SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user")
+            )
+        ).scalar_one()
+        if bypasses_rls:
+            pytest.skip("RLS integration requires a non-superuser, non-BYPASSRLS role")
+
+        protected_tables = {
+            "tenants",
+            "users",
+            "data_sources",
+            "data_source_schema_snapshots",
+            "conversations",
+            "messages",
+            "query_history",
+            "audit_logs",
+        }
+        table_policies = (
+            await connection.execute(
+                text(
+                    "SELECT cls.relname, cls.relrowsecurity, cls.relforcerowsecurity "
+                    "FROM pg_class AS cls JOIN pg_namespace AS ns ON ns.oid = cls.relnamespace "
+                    "WHERE ns.nspname = current_schema() AND cls.relname IN "
+                    "('tenants', 'users', 'data_sources', 'data_source_schema_snapshots', "
+                    "'conversations', 'messages', 'query_history', 'audit_logs')"
+                )
+            )
+        ).all()
+        assert {row.relname for row in table_policies} == protected_tables
+        assert all(row.relrowsecurity and row.relforcerowsecurity for row in table_policies)
+        await connection.commit()
+
+        try:
+            async with connection.begin():
+                now = datetime.now(timezone.utc)
+                tenant_a, tenant_b = uuid4(), uuid4()
+                await connection.execute(text("SELECT set_config('app.identity_lookup', 'on', true)"))
+                for tenant_id in (tenant_a, tenant_b):
+                    await connection.execute(
+                        text(
+                            "INSERT INTO tenants (id, name, slug, is_active, created_at, updated_at) "
+                            "VALUES (:id, :name, :slug, true, :now, :now)"
+                        ),
+                        {"id": tenant_id, "name": "RLS test", "slug": f"rls-{tenant_id}", "now": now},
+                    )
+
+                await connection.execute(text("SELECT set_config('app.identity_lookup', 'off', true)"))
+                source_ids = {tenant_a: uuid4(), tenant_b: uuid4()}
+                for tenant_id in (tenant_a, tenant_b):
+                    await connection.execute(
+                        text("SELECT set_config('app.tenant_id', :tenant, true)"),
+                        {"tenant": str(tenant_id)},
+                    )
+                    await _insert_source(connection, source_ids[tenant_id], tenant_id, now)
+
+                await connection.execute(
+                    text("SELECT set_config('app.tenant_id', :tenant, true)"),
+                    {"tenant": str(tenant_a)},
+                )
+                visible = (
+                    await connection.execute(text("SELECT id FROM data_sources"))
+                ).scalars().all()
+                assert visible == [source_ids[tenant_a]]
+                hidden_update = await connection.execute(
+                    text("UPDATE data_sources SET name = 'changed' WHERE id = :id"),
+                    {"id": source_ids[tenant_b]},
+                )
+                assert hidden_update.rowcount == 0
+
+                with pytest.raises(DBAPIError):
+                    async with connection.begin_nested():
+                        await _insert_source(connection, uuid4(), tenant_b, now)
+                raise _RollbackRlsFixture
+        except _RollbackRlsFixture:
+            pass
+
+
+async def _insert_source(connection, source_id, tenant_id, now):
+    await connection.execute(
+        text(
+            "INSERT INTO data_sources "
+            "(id, tenant_id, name, database_type, host, database_name, ssl_mode, "
+            "is_active, read_only_required, created_at, updated_at) "
+            "VALUES (:id, :tenant, 'test', 'postgresql', 'localhost', 'test', 'require', "
+            "true, true, :now, :now)"
+        ),
+        {"id": source_id, "tenant": tenant_id, "now": now},
+    )

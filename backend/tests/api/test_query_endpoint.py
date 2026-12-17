@@ -1,0 +1,235 @@
+import asyncio
+from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
+
+import httpx
+import pytest
+
+from app.agents.query_agent import QueryAgentResult
+from app.api.authentication import get_current_user
+from app.api.dependencies import get_db_session
+from app.infrastructure.database.models import DataSource, QueryHistory, User
+from app.main import app
+
+
+class FakeSession:
+    def __init__(self, source):
+        self.source = source
+        self.statement = None
+        self.records = []
+
+    async def execute(self, statement):
+        self.statement = statement
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = self.source
+        return result
+
+    def add(self, record):
+        self.records.append(record)
+        if isinstance(record, QueryHistory) and record.id is None:
+            record.id = uuid4()
+
+    async def flush(self):
+        return None
+
+    async def commit(self):
+        return None
+
+
+def _source(tenant_id, source_id):
+    return DataSource(
+        id=source_id,
+        tenant_id=tenant_id,
+        name="warehouse",
+        database_type="postgresql",
+        host="localhost",
+        database_name="warehouse",
+        username="read_only_user",
+        secret_reference="env:WAREHOUSE_PASSWORD",
+        ssl_mode="require",
+        is_active=True,
+        read_only_required=True,
+    )
+
+
+def test_query_endpoint_runs_and_persists_a_tenant_scoped_query():
+    async def run():
+        tenant_id = uuid4()
+        source_id = uuid4()
+        snapshot_id = uuid4()
+        user = User(
+            id=uuid4(),
+            tenant_id=tenant_id,
+            identity_provider="local",
+            is_active=True,
+        )
+        session = FakeSession(_source(tenant_id, source_id))
+        engine = MagicMock()
+        engine.dispose = AsyncMock()
+        model = MagicMock()
+        model.aclose = AsyncMock()
+
+        class FakeAgent:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def run(self, question, schema):
+                assert question == "Count active customers"
+                assert schema == "schema"
+                return QueryAgentResult(
+                    status="completed",
+                    message="Returned 1 row(s).",
+                    generated_sql="SELECT COUNT(*) FROM customers",
+                    data={
+                        "columns": ["count"],
+                        "rows": [{"count": 12}],
+                        "row_count": 1,
+                        "truncated": False,
+                    },
+                    schema_relations=("customers",),
+                )
+
+        async def current_user_override():
+            return user
+
+        async def session_override():
+            yield session
+
+        app.dependency_overrides[get_current_user] = current_user_override
+        app.dependency_overrides[get_db_session] = session_override
+        try:
+            with (
+                patch("app.api.v1.endpoints.queries.create_source_engine", return_value=engine),
+                patch(
+                    "app.api.v1.endpoints.queries.discover_source_schema",
+                    new=AsyncMock(return_value="schema"),
+                ),
+                patch(
+                    "app.api.v1.endpoints.queries.persist_schema_snapshot",
+                    new=AsyncMock(return_value=snapshot_id),
+                ),
+                patch("app.api.v1.endpoints.queries.create_ai_provider", return_value=model),
+                patch("app.api.v1.endpoints.queries.SchemaQueryAgent", FakeAgent),
+            ):
+                transport = httpx.ASGITransport(app=app)
+                async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                    response = await client.post(
+                        "/api/v1/queries",
+                        json={
+                            "data_source_id": str(source_id),
+                            "question": "Count active customers",
+                        },
+                    )
+        finally:
+            app.dependency_overrides.clear()
+
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["status"] == "completed"
+        assert payload["schema_snapshot_id"] == str(snapshot_id)
+        assert payload["data"]["rows"] == [{"count": 12}]
+        assert len(session.records) == 1
+        history = session.records[0]
+        assert history.tenant_id == tenant_id
+        assert history.data_source_id == source_id
+        assert history.generated_sql == "SELECT COUNT(*) FROM customers"
+        assert "data_sources.tenant_id" in str(session.statement)
+        engine.dispose.assert_awaited_once()
+        model.aclose.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+def test_query_endpoint_does_not_disclose_cross_tenant_sources():
+    async def run():
+        user = User(
+            id=uuid4(),
+            tenant_id=uuid4(),
+            identity_provider="local",
+            is_active=True,
+        )
+        session = FakeSession(None)
+
+        async def current_user_override():
+            return user
+
+        async def session_override():
+            yield session
+
+        app.dependency_overrides[get_current_user] = current_user_override
+        app.dependency_overrides[get_db_session] = session_override
+        try:
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                response = await client.post(
+                    "/api/v1/queries",
+                    json={"data_source_id": str(uuid4()), "question": "Show customers"},
+                )
+        finally:
+            app.dependency_overrides.clear()
+
+        assert response.status_code == 404
+        assert response.json()["detail"] == "Data source was not found."
+        assert session.records == []
+
+    asyncio.run(run())
+
+
+def test_query_endpoint_requires_authentication():
+    async def run():
+        app.dependency_overrides.clear()
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                "/api/v1/queries",
+                json={"data_source_id": str(uuid4()), "question": "List customers"},
+            )
+
+        assert response.status_code == 401
+        assert response.headers["www-authenticate"] == "Bearer"
+
+    asyncio.run(run())
+
+
+def test_query_endpoint_rejects_work_when_concurrency_slots_are_full():
+    async def run():
+        tenant_id = uuid4()
+        source_id = uuid4()
+        user = User(
+            id=uuid4(),
+            tenant_id=tenant_id,
+            identity_provider="local",
+            is_active=True,
+        )
+        session = FakeSession(_source(tenant_id, source_id))
+
+        async def current_user_override():
+            return user
+
+        async def session_override():
+            yield session
+
+        app.dependency_overrides[get_current_user] = current_user_override
+        app.dependency_overrides[get_db_session] = session_override
+        try:
+            with patch(
+                "app.api.v1.endpoints.queries._query_slots",
+                asyncio.Semaphore(0),
+            ):
+                transport = httpx.ASGITransport(app=app)
+                async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                    response = await client.post(
+                        "/api/v1/queries",
+                        json={
+                            "data_source_id": str(source_id),
+                            "question": "List customers",
+                        },
+                    )
+        finally:
+            app.dependency_overrides.clear()
+
+        assert response.status_code == 429
+        assert response.headers["retry-after"] == "1"
+        assert session.records == []
+
+    asyncio.run(run())

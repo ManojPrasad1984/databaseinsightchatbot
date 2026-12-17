@@ -1,0 +1,117 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { App } from './App'
+
+const sources = [
+  { id: 'source-a', name: 'Orders database', database_type: 'postgresql', is_active: true },
+  { id: 'source-b', name: 'Products database', database_type: 'mysql', is_active: true },
+]
+
+function schemaFor(name: string) {
+  return {
+    schema_hash: `hash-${name}`,
+    schema: {
+      relations: [{ name, schema: 'public', kind: 'table', columns: [] }],
+    },
+  }
+}
+
+function mockResponse(body: unknown, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    text: async () => JSON.stringify(body),
+  }
+}
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+describe('tenant workspace source transitions', () => {
+  it('does not show a previous source schema or result after switching sources', async () => {
+    const calls: Array<{ path: string; init?: RequestInit }> = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      calls.push({ path, init })
+      if (path === '/api/v1/data-sources') {
+        return mockResponse({ items: sources, can_manage: false })
+      }
+      if (path === '/api/v1/data-sources/source-a/schema') return mockResponse(schemaFor('orders'))
+      if (path === '/api/v1/data-sources/source-b/schema') return mockResponse(schemaFor('products'))
+      if (path === '/api/v1/queries') {
+        return mockResponse({
+          query_id: 'query-a',
+          schema_snapshot_id: 'snapshot-a',
+          status: 'completed',
+          message: 'Returned 1 row.',
+          generated_sql: 'SELECT id FROM orders LIMIT 1001',
+          data: { columns: ['id'], rows: [{ id: 42 }], row_count: 1, truncated: false },
+        })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    }) as unknown as typeof fetch)
+
+    const user = userEvent.setup()
+    render(<App auth={{ mode: 'entra', identity: 'analyst@example.test', getHeaders: async () => ({}) }} />)
+
+    await screen.findByText('orders')
+    const sourcePicker = screen.getByRole('combobox')
+    await user.type(screen.getByRole('textbox', { name: 'Question' }), 'List order ids')
+    await user.click(screen.getByRole('button', { name: 'Ask database' }))
+    await screen.findByText('Query complete')
+    expect(screen.getByText('42')).toBeTruthy()
+
+    await user.selectOptions(sourcePicker, 'source-b')
+
+    await waitFor(() => expect(screen.queryByText('Query complete')).toBeNull())
+    expect(screen.queryByText('42')).toBeNull()
+    expect(screen.queryByText('orders')).toBeNull()
+    await screen.findByText('products')
+    expect(calls.some((call) => call.path === '/api/v1/data-sources/source-b/schema')).toBe(true)
+  })
+
+  it('shows source management only when the tenant API grants it', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      mockResponse({ items: [], can_manage: true })
+    ) as unknown as typeof fetch)
+    render(<App auth={{ mode: 'entra', identity: 'admin@example.test', getHeaders: async () => ({}) }} />)
+
+    await screen.findByRole('button', { name: 'Add data source' })
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Add data source' }))
+    expect(screen.getByRole('dialog', { name: 'Connect a data source' })).toBeTruthy()
+    expect(screen.getByText('Password environment variable')).toBeTruthy()
+  })
+
+  it('lets tenant admins disable and reactivate a data source', async () => {
+    const managedSources = [{ ...sources[0] }]
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      if (path === '/api/v1/data-sources' && !init?.method) {
+        return mockResponse({ items: managedSources, can_manage: true })
+      }
+      if (path === '/api/v1/data-sources/source-a/schema') return mockResponse(schemaFor('orders'))
+      if (path === '/api/v1/data-sources/source-a' && init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body)) as { is_active: boolean }
+        managedSources[0].is_active = body.is_active
+        return mockResponse({ ...managedSources[0] })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    }) as unknown as typeof fetch)
+
+    const user = userEvent.setup()
+    render(<App auth={{ mode: 'entra', identity: 'admin@example.test', getHeaders: async () => ({}) }} />)
+
+    await screen.findByText('orders')
+    await user.click(screen.getByRole('button', { name: 'Disable' }))
+    await screen.findByRole('button', { name: 'Reactivate' })
+    expect(screen.queryByRole('option', { name: 'Orders database' })).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: 'Reactivate' }))
+    await screen.findByRole('option', { name: 'Orders database' })
+    expect(screen.getByRole('button', { name: 'Disable' })).toBeTruthy()
+  })
+})

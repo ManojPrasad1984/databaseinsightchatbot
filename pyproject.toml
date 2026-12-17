@@ -1,0 +1,36 @@
+[project]
+name = "database-insight-ai"
+version = "0.1.0"
+description = "Enterprise AI-powered database intelligence platform"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "aioodbc>=0.5.0",
+    "alembic>=1.20.1",
+    "asyncmy>=0.2.18",
+    "asyncpg>=0.32.0",
+    "fastapi>=0.165.2",
+    "httpx>=0.29.0",
+    "langgraph>=1.2.25",
+    "oracledb>=3.1",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
+    "pyjwt[crypto]>=2.10",
+    "pyodbc>=5.2",
+    "python-dotenv>=1.2.4",
+    "pyyaml>=6.0.4",
+    "sqlalchemy[asyncio]>=2.1.10",
+    "sqlglot>=30.38.0",
+    "uvicorn[standard]>=0.55.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["backend"]
+testpaths = ["backend/tests"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]

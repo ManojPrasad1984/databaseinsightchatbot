@@ -1,0 +1,158 @@
+"""Dialect-aware validation for SQL intended for read-only data sources.
+
+This gate is defense in depth. Data source credentials must still be read-only,
+and callers must enforce tenant access before selecting a data source.
+"""
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+import sqlglot
+from sqlglot import exp
+from sqlglot.errors import ParseError
+
+
+class SQLValidationError(ValueError):
+    """Raised when SQL is not safe to execute as a bounded read query."""
+
+
+_DIALECTS = {
+    "postgresql": "postgres",
+    "postgres": "postgres",
+    "sqlserver": "tsql",
+    "mssql": "tsql",
+    "mysql": "mysql",
+    "oracle": "oracle",
+}
+_MAX_SQL_LENGTH = 65_536
+
+_FORBIDDEN_EXPRESSIONS = (
+    exp.Into,
+    exp.Lock,
+    exp.Command,
+    exp.Transaction,
+    exp.DDL,
+    exp.DML,
+    exp.Copy,
+    exp.Pragma,
+    exp.Attach,
+    exp.Use,
+)
+
+# These functions can read server files, invoke external processes, or cause
+# expensive waits even when nested inside an otherwise valid SELECT.
+_FORBIDDEN_FUNCTIONS = {
+    "BENCHMARK",
+    "DBMS_LOCK.SLEEP",
+    "DBMS_PIPE.RECEIVE_MESSAGE",
+    "LOAD_FILE",
+    "PG_ADVISORY_LOCK",
+    "PG_READ_BINARY_FILE",
+    "PG_READ_FILE",
+    "PG_SLEEP",
+    "PG_TERMINATE_BACKEND",
+    "SLEEP",
+    "XP_CMDSHELL",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class ValidatedQuery:
+    """A normalized, bounded query and the dialect it was parsed for."""
+
+    sql: str
+    dialect: str
+    row_limit: int
+
+
+def validate_read_query(
+    sql: str,
+    dialect: str,
+    max_rows: int = 1000,
+    allowed_relations: Iterable[tuple[str, str | None]] | None = None,
+) -> ValidatedQuery:
+    """Accept exactly one safe SELECT and apply a maximum result row count."""
+
+    if not isinstance(sql, str) or not sql.strip():
+        raise SQLValidationError("SQL query must not be empty.")
+    if len(sql) > _MAX_SQL_LENGTH:
+        raise SQLValidationError("SQL query exceeds the maximum allowed length.")
+    if max_rows < 1:
+        raise ValueError("max_rows must be a positive integer.")
+
+    normalized_dialect = _DIALECTS.get(dialect.strip().lower())
+    if normalized_dialect is None:
+        raise SQLValidationError("Unsupported SQL dialect.")
+
+    try:
+        statements = sqlglot.parse(sql, read=normalized_dialect)
+    except ParseError as exc:
+        raise SQLValidationError("SQL query could not be parsed.") from exc
+
+    if len(statements) != 1 or statements[0] is None:
+        raise SQLValidationError("Exactly one SQL statement is allowed.")
+
+    statement = statements[0]
+    if not isinstance(statement, (exp.Select, exp.SetOperation)):
+        raise SQLValidationError("Only SELECT queries are allowed.")
+
+    for node in statement.walk():
+        if isinstance(node, _FORBIDDEN_EXPRESSIONS):
+            raise SQLValidationError("The query contains a prohibited operation.")
+        if isinstance(node, exp.Func):
+            function_name = node.sql_name().upper()
+            if function_name in _FORBIDDEN_FUNCTIONS:
+                raise SQLValidationError("The query contains a prohibited function.")
+        if isinstance(node, exp.Anonymous) and node.name.upper() in _FORBIDDEN_FUNCTIONS:
+            raise SQLValidationError("The query contains a prohibited function.")
+
+    if allowed_relations is not None:
+        allowed_by_name: dict[str, set[str | None]] = {}
+        for relation_name, relation_schema in allowed_relations:
+            allowed_by_name.setdefault(relation_name.casefold(), set()).add(
+                relation_schema.casefold() if relation_schema else None
+            )
+        cte_names = {
+            cte.alias_or_name.casefold()
+            for cte in statement.find_all(exp.CTE)
+            if cte.alias_or_name
+        }
+        for table in statement.find_all(exp.Table):
+            name = table.name.casefold()
+            if name in cte_names:
+                continue
+            if table.catalog:
+                raise SQLValidationError("Cross-database references are not allowed.")
+            schemas = allowed_by_name.get(name)
+            if not schemas:
+                raise SQLValidationError("The query references a relation outside the discovered schema.")
+            requested_schema = table.db.casefold() if table.db else None
+            if requested_schema is not None and requested_schema not in schemas:
+                raise SQLValidationError("The query references a relation outside the discovered schema.")
+            if requested_schema is None and len(schemas) > 1:
+                raise SQLValidationError("The query references an ambiguous relation name.")
+
+    # A generated query may request fewer rows, but a larger existing limit
+    # must not override the application-level cap.
+    existing_limit = statement.args.get("limit")
+    if existing_limit is not None:
+        limit_value = existing_limit.expression
+        if isinstance(limit_value, exp.Literal) and limit_value.is_int:
+            statement.set(
+                "limit",
+                exp.Limit(
+                    expression=exp.Literal.number(
+                        min(int(limit_value.this), max_rows)
+                    )
+                ),
+            )
+        else:
+            raise SQLValidationError("Query limit must be a positive integer literal.")
+    else:
+        statement = statement.limit(max_rows, copy=False)
+
+    return ValidatedQuery(
+        sql=statement.sql(dialect=normalized_dialect),
+        dialect=normalized_dialect,
+        row_limit=max_rows,
+    )

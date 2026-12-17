@@ -1,0 +1,31 @@
+﻿app:
+  debug: false
+
+ai:
+  provider: "azure_openai"
+
+database:
+  platform: "postgresql"
+
+search:
+  provider: "postgresql"
+  vector_enabled: true
+
+cache:
+  provider: "memory"
+
+queue:
+  provider: "azure_storage"
+
+storage:
+  provider: "azure_blob"
+
+identity:
+  provider: "entra"
+
+telemetry:
+  provider: "application_insights"
+
+security:
+  allow_mock_ai: false
+  allow_development_identity: false

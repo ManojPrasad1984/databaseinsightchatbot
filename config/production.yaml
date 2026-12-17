@@ -1,0 +1,42 @@
+﻿app:
+  debug: false
+
+ai:
+  provider: "azure_openai"
+
+database:
+  platform: "postgresql"
+  pool_size: 10
+  max_overflow: 10
+  query_timeout_seconds: 30
+
+search:
+  provider: "postgresql"
+  vector_enabled: true
+
+cache:
+  provider: "memory"
+
+queue:
+  provider: "azure_storage"
+
+storage:
+  provider: "azure_blob"
+
+identity:
+  provider: "entra"
+
+telemetry:
+  provider: "application_insights"
+  enabled: true
+
+security:
+  enforce_read_only_queries: true
+  require_sql_validation: true
+  allow_mock_ai: false
+  allow_development_identity: false
+
+limits:
+  max_query_rows: 5000
+  max_concurrent_queries: 10
+  max_report_size_mb: 50
