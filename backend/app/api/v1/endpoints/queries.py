@@ -16,14 +16,15 @@ from app.core.settings import get_settings
 from app.infrastructure.database.concurrency import acquire_global_query_slot
 from app.infrastructure.database.models import DataSource, QueryHistory, User
 from app.providers.ai import create_ai_provider
-from app.providers.embeddings import create_embedding_provider
+from app.providers.embeddings import EmbeddingProviderError, create_embedding_provider
 from app.providers.source_database import (
     create_source_engine,
     discover_source_schema,
     settings_from_data_source,
     validate_source_host_policy,
 )
-from app.services.schema_catalog import persist_schema_snapshot
+from app.services.schema_catalog import persist_schema_snapshot, schema_fingerprint
+from app.services.schema_embeddings import get_or_create_relation_embeddings
 
 router = APIRouter(prefix="/queries", tags=["Queries"])
 _query_slots = asyncio.Semaphore(get_settings().limits.max_concurrent_queries)
@@ -139,13 +140,31 @@ async def _run_query(
             schema,
         )
         ai_provider = create_ai_provider(settings.ai)
-        embedding_provider = create_embedding_provider(settings.search)
+        try:
+            embedding_provider = create_embedding_provider(settings.search)
+        except ValueError:
+            # Optional semantic retrieval must not take the safe lexical path down.
+            embedding_provider = None
+        relation_embeddings = None
+        if embedding_provider is not None:
+            try:
+                relation_embeddings = await get_or_create_relation_embeddings(
+                    session,
+                    user.tenant_id,
+                    data_source.id,
+                    schema_fingerprint(schema),
+                    schema,
+                    embedding_provider,
+                )
+            except (EmbeddingProviderError, ValueError):
+                embedding_provider = None
         agent = SchemaQueryAgent(
             ai_provider,
             engine,
             source_settings.database_type,
             max_rows=settings.limits.max_query_rows,
             embedding_provider=embedding_provider,
+            relation_embeddings=relation_embeddings,
             max_result_bytes=settings.limits.max_report_size_mb * 1024 * 1024,
         )
         result = await agent.run(request.question, schema)

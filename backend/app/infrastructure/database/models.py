@@ -166,6 +166,50 @@ class DataSourceSchemaSnapshot(TimestampMixin, Base):
     )
 
 
+class SchemaEmbedding(Base):
+    """Tenant-scoped cached relation vectors for a discovered schema version."""
+
+    __tablename__ = "schema_embeddings"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    data_source_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    schema_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    embedding_model: Mapped[str] = mapped_column(String(200), nullable=False)
+    relation_key: Mapped[str] = mapped_column(String(512), nullable=False)
+    embedding: Mapped[list[float]] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["data_source_id", "tenant_id"],
+            ["data_sources.id", "data_sources.tenant_id"],
+            ondelete="CASCADE",
+            name="fk_schema_embeddings_source_tenant",
+        ),
+        UniqueConstraint(
+            "data_source_id",
+            "tenant_id",
+            "schema_hash",
+            "embedding_model",
+            "relation_key",
+            name="uq_schema_embeddings_source_version_model_relation",
+        ),
+        CheckConstraint("jsonb_typeof(embedding::jsonb) = 'array'", name="ck_schema_embeddings_array"),
+        Index(
+            "ix_schema_embeddings_tenant_source_version",
+            "tenant_id",
+            "data_source_id",
+            "schema_hash",
+            "embedding_model",
+        ),
+    )
+
+
 class Conversation(TimestampMixin, Base):
     __tablename__ = "conversations"
 

@@ -1,6 +1,6 @@
 """Schema-grounded natural-language query workflow built with LangGraph."""
 
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, Sequence, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, ConfigDict
@@ -84,6 +84,7 @@ class SchemaQueryAgent:
         max_rows: int = 1000,
         max_schema_relations: int = 8,
         embedding_provider: EmbeddingProvider | None = None,
+        relation_embeddings: Sequence[list[float]] | None = None,
         max_result_bytes: int | None = None,
     ) -> None:
         if (
@@ -99,6 +100,9 @@ class SchemaQueryAgent:
         self.max_schema_relations = max_schema_relations
         self.max_result_bytes = max_result_bytes
         self.embedding_provider = embedding_provider
+        self.relation_embeddings = (
+            tuple(relation_embeddings) if relation_embeddings is not None else None
+        )
         graph = StateGraph(AgentState)
         graph.add_node("retrieve_schema", self._retrieve_schema)
         graph.add_node("generate_sql", self._generate_sql)
@@ -130,17 +134,26 @@ class SchemaQueryAgent:
             relations = retrieve_schema(schema, question, self.max_schema_relations)
         else:
             try:
-                vectors = await self.embedding_provider.embed(
-                    [question, *(relation_document(item) for item in schema.relations)]
-                )
-                if len(vectors) != len(schema.relations) + 1:
-                    raise EmbeddingProviderError("Local embedding response was incomplete.")
+                if self.relation_embeddings is not None:
+                    if len(self.relation_embeddings) != len(schema.relations):
+                        raise EmbeddingProviderError("Cached schema embeddings are incomplete.")
+                    vectors = await self.embedding_provider.embed([question])
+                    if len(vectors) != 1:
+                        raise EmbeddingProviderError("Question embedding response was incomplete.")
+                    query_embedding, relation_embeddings = vectors[0], self.relation_embeddings
+                else:
+                    vectors = await self.embedding_provider.embed(
+                        [question, *(relation_document(item) for item in schema.relations)]
+                    )
+                    if len(vectors) != len(schema.relations) + 1:
+                        raise EmbeddingProviderError("Local embedding response was incomplete.")
+                    query_embedding, relation_embeddings = vectors[0], vectors[1:]
                 relations = retrieve_schema(
                     schema,
                     question,
                     self.max_schema_relations,
-                    query_embedding=vectors[0],
-                    relation_embeddings=vectors[1:],
+                    query_embedding=query_embedding,
+                    relation_embeddings=relation_embeddings,
                 )
             except (EmbeddingProviderError, ValueError):
                 # Local semantic retrieval is an optional enhancement. A

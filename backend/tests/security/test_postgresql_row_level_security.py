@@ -40,6 +40,7 @@ async def _verify_row_security(engine):
             "users",
             "data_sources",
             "data_source_schema_snapshots",
+            "schema_embeddings",
             "conversations",
             "messages",
             "query_history",
@@ -52,7 +53,7 @@ async def _verify_row_security(engine):
                     "FROM pg_class AS cls JOIN pg_namespace AS ns ON ns.oid = cls.relnamespace "
                     "WHERE ns.nspname = current_schema() AND cls.relname IN "
                     "('tenants', 'users', 'data_sources', 'data_source_schema_snapshots', "
-                    "'conversations', 'messages', 'query_history', 'audit_logs')"
+                    "'schema_embeddings', 'conversations', 'messages', 'query_history', 'audit_logs')"
                 )
             )
         ).all()
@@ -82,6 +83,22 @@ async def _verify_row_security(engine):
                         {"tenant": str(tenant_id)},
                     )
                     await _insert_source(connection, source_ids[tenant_id], tenant_id, now)
+                    await connection.execute(
+                        text(
+                            "INSERT INTO schema_embeddings "
+                            "(id, tenant_id, data_source_id, schema_hash, embedding_model, "
+                            "relation_key, embedding, created_at) "
+                            "VALUES (:id, :tenant, :source, :hash, 'test-model', "
+                            "'public.customers', '[0.1, 0.2]'::json, :now)"
+                        ),
+                        {
+                            "id": uuid4(),
+                            "tenant": tenant_id,
+                            "source": source_ids[tenant_id],
+                            "hash": "a" * 64,
+                            "now": now,
+                        },
+                    )
 
                 await connection.execute(
                     text("SELECT set_config('app.tenant_id', :tenant, true)"),
@@ -91,6 +108,10 @@ async def _verify_row_security(engine):
                     await connection.execute(text("SELECT id FROM data_sources"))
                 ).scalars().all()
                 assert visible == [source_ids[tenant_a]]
+                visible_embeddings = (
+                    await connection.execute(text("SELECT tenant_id FROM schema_embeddings"))
+                ).scalars().all()
+                assert visible_embeddings == [tenant_a]
                 hidden_update = await connection.execute(
                     text("UPDATE data_sources SET name = 'changed' WHERE id = :id"),
                     {"id": source_ids[tenant_b]},

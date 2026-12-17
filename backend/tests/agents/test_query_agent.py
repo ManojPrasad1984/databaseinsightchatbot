@@ -195,6 +195,32 @@ def test_agent_uses_local_embeddings_to_retrieve_schema_semantically():
     asyncio.run(run())
 
 
+def test_agent_uses_persisted_schema_vectors_and_embeds_only_the_question():
+    async def run():
+        provider = FixedProvider("SELECT id FROM customers")
+        embeddings = FixedEmbeddings([[1.0, 0.0]])
+        engine = MagicMock()
+        engine.dialect.name = "postgresql"
+        agent = SchemaQueryAgent(
+            provider,
+            engine,
+            "postgresql",
+            embedding_provider=embeddings,
+            relation_embeddings=[[1.0, 0.0]],
+        )
+
+        with patch(
+            "app.agents.query_agent.execute_read_query",
+            new=AsyncMock(return_value={"columns": ["id"], "rows": [], "row_count": 0, "truncated": False}),
+        ):
+            result = await agent.run("List customer ids", schema_snapshot())
+
+        assert result.status == "completed"
+        assert embeddings.texts == ["List customer ids"]
+
+    asyncio.run(run())
+
+
 def test_agent_falls_back_to_lexical_retrieval_when_local_embeddings_are_down():
     async def run():
         embeddings = FixedEmbeddings(error=EmbeddingProviderError("offline"))
