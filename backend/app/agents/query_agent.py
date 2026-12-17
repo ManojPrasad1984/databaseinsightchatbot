@@ -86,6 +86,7 @@ class SchemaQueryAgent:
         embedding_provider: EmbeddingProvider | None = None,
         relation_embeddings: Sequence[list[float]] | None = None,
         max_result_bytes: int | None = None,
+        semantic_scores: dict[str, float] | None = None,
     ) -> None:
         if (
             max_rows < 1
@@ -103,6 +104,7 @@ class SchemaQueryAgent:
         self.relation_embeddings = (
             tuple(relation_embeddings) if relation_embeddings is not None else None
         )
+        self.semantic_scores = semantic_scores
         graph = StateGraph(AgentState)
         graph.add_node("retrieve_schema", self._retrieve_schema)
         graph.add_node("generate_sql", self._generate_sql)
@@ -130,7 +132,14 @@ class SchemaQueryAgent:
     async def _retrieve_schema(self, state: AgentState) -> AgentState:
         schema = state["schema"]
         question = state["question"]
-        if self.embedding_provider is None:
+        if self.semantic_scores is not None:
+            relations = retrieve_schema(
+                schema,
+                question,
+                self.max_schema_relations,
+                semantic_scores=self.semantic_scores,
+            )
+        elif self.embedding_provider is None:
             relations = retrieve_schema(schema, question, self.max_schema_relations)
         else:
             try:

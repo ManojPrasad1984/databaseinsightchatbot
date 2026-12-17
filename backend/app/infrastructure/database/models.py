@@ -16,8 +16,11 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    cast,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
+from pgvector.sqlalchemy import VECTOR
 
 from app.infrastructure.database.base import Base
 
@@ -179,7 +182,7 @@ class SchemaEmbedding(Base):
     schema_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     embedding_model: Mapped[str] = mapped_column(String(200), nullable=False)
     relation_key: Mapped[str] = mapped_column(String(512), nullable=False)
-    embedding: Mapped[list[float]] = mapped_column(JSON, nullable=False)
+    embedding: Mapped[list[float]] = mapped_column(VECTOR(), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, nullable=False
     )
@@ -199,13 +202,20 @@ class SchemaEmbedding(Base):
             "relation_key",
             name="uq_schema_embeddings_source_version_model_relation",
         ),
-        CheckConstraint("jsonb_typeof(embedding::jsonb) = 'array'", name="ck_schema_embeddings_array"),
         Index(
             "ix_schema_embeddings_tenant_source_version",
             "tenant_id",
             "data_source_id",
             "schema_hash",
             "embedding_model",
+        ),
+        Index(
+            "ix_schema_embeddings_embedding_hnsw",
+            cast(embedding, VECTOR(768)).label("embedding"),
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+            postgresql_with={"m": 16, "ef_construction": 64},
+            postgresql_where=text("vector_dims(embedding) = 768"),
         ),
     )
 

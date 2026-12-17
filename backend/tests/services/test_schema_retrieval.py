@@ -84,6 +84,17 @@ def test_semantic_retrieval_finds_related_names_without_keyword_overlap(snapshot
     assert [relation.name for relation in relations] == ["inventory"]
 
 
+def test_semantic_retrieval_combines_database_vector_scores_with_lexical_matches(snapshot):
+    relations = retrieve_schema(
+        snapshot,
+        "customers with stock on hand",
+        max_relations=2,
+        semantic_scores={"public.inventory": 0.91, "public.customers": 0.84},
+    )
+
+    assert {relation.name for relation in relations} == {"customers", "inventory"}
+
+
 def test_semantic_retrieval_rejects_unrelated_vectors_for_large_schemas(snapshot):
     expanded = SchemaSnapshot(
         snapshot.dialect,

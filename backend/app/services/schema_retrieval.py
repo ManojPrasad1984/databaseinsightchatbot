@@ -72,6 +72,7 @@ def retrieve_schema(
     max_relations: int = 8,
     query_embedding: list[float] | None = None,
     relation_embeddings: list[list[float]] | None = None,
+    semantic_scores: dict[str, float] | None = None,
     min_similarity: float = 0.15,
 ) -> tuple[RelationMetadata, ...]:
     """Use hybrid BM25/cosine ranking, then add nearby FK relations."""
@@ -83,6 +84,8 @@ def retrieve_schema(
         return ()
     if (query_embedding is None) != (relation_embeddings is None):
         raise ValueError("Query and schema embeddings must be supplied together.")
+    if relation_embeddings is not None and semantic_scores is not None:
+        raise ValueError("Provide either a relation embedding matrix or precomputed scores.")
     if relation_embeddings is not None and len(relation_embeddings) != len(relations):
         raise ValueError("There must be one embedding for each schema relation.")
     query_terms = set(_tokens(question))
@@ -137,6 +140,38 @@ def retrieve_schema(
         ranked_indices = sorted(
             combined_scores,
             key=lambda index: (-combined_scores[index], relations[index].name),
+        )
+        selected = [relations[index] for index in ranked_indices[:max_relations]]
+    elif semantic_scores is not None:
+        lexical_rank = {index: rank for rank, (_, index, _) in enumerate(scored)}
+        semantic_indices = [
+            index
+            for index, relation in enumerate(relations)
+            if semantic_scores.get(f"{relation.schema or ''}.{relation.name}", 0.0) >= min_similarity
+        ]
+        semantic_indices.sort(
+            key=lambda index: (
+                -semantic_scores[f"{relations[index].schema or ''}.{relations[index].name}"],
+                relations[index].schema or "",
+                relations[index].name,
+            )
+        )
+        semantic_rank = {index: rank for rank, index in enumerate(semantic_indices)}
+        candidates = set(lexical_rank) | set(semantic_rank)
+        if not candidates:
+            return relations if len(relations) <= max_relations else ()
+        combined_scores = {
+            index: (1 / (60 + lexical_rank[index]) if index in lexical_rank else 0)
+            + (1 / (60 + semantic_rank[index]) if index in semantic_rank else 0)
+            for index in candidates
+        }
+        ranked_indices = sorted(
+            combined_scores,
+            key=lambda index: (
+                -combined_scores[index],
+                relations[index].schema or "",
+                relations[index].name,
+            ),
         )
         selected = [relations[index] for index in ranked_indices[:max_relations]]
     else:

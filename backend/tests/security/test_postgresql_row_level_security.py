@@ -9,10 +9,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.infrastructure.database.engine import get_database_engine
 from app.infrastructure.database.tenant_rate_limit import acquire_tenant_query_slot
+from app.providers.schema_discovery import ColumnMetadata, RelationMetadata, SchemaSnapshot
+from app.services.schema_embeddings import (
+    ensure_relation_embeddings,
+    find_semantic_relation_scores,
+)
 
 
 class _RollbackRlsFixture(Exception):
     """Force rollback of temporary rows created by the integration check."""
+
+
+class _IntegrationEmbeddingProvider:
+    model = "integration-768"
+
+    async def embed(self, texts):
+        return [[0.1] * 768 for _ in texts]
 
 
 def test_postgresql_runtime_role_enforces_tenant_row_security():
@@ -63,6 +75,10 @@ async def _verify_row_security(engine):
         ).all()
         assert {row.relname for row in table_policies} == protected_tables
         assert all(row.relrowsecurity and row.relforcerowsecurity for row in table_policies)
+        vector_index = await connection.scalar(
+            text("SELECT to_regclass('ix_schema_embeddings_embedding_hnsw') IS NOT NULL")
+        )
+        assert vector_index is True
         await connection.commit()
 
         try:
@@ -93,7 +109,7 @@ async def _verify_row_security(engine):
                             "(id, tenant_id, data_source_id, schema_hash, embedding_model, "
                             "relation_key, embedding, created_at) "
                             "VALUES (:id, :tenant, :source, :hash, 'test-model', "
-                            "'public.customers', '[0.1, 0.2]'::json, :now)"
+                            "'public.customers', '[0.1, 0.2]', :now)"
                         ),
                         {
                             "id": uuid4(),
@@ -124,6 +140,52 @@ async def _verify_row_security(engine):
                     await connection.execute(text("SELECT tenant_id FROM schema_embeddings"))
                 ).scalars().all()
                 assert visible_embeddings == [tenant_a]
+                async with AsyncSession(
+                    bind=connection,
+                    join_transaction_mode="create_savepoint",
+                ) as session:
+                    semantic_scores = await find_semantic_relation_scores(
+                        session,
+                        tenant_a,
+                        source_ids[tenant_a],
+                        "a" * 64,
+                        "test-model",
+                        [0.1, 0.2],
+                        max_results=10,
+                    )
+                assert semantic_scores == {"public.customers": 1.0}
+                async with AsyncSession(
+                    bind=connection,
+                    join_transaction_mode="create_savepoint",
+                ) as session:
+                    snapshot = SchemaSnapshot(
+                        "postgresql",
+                        ("public",),
+                        (
+                            RelationMetadata(
+                                "public", "products", "table",
+                                (ColumnMetadata("id", "INTEGER", False, 1),),
+                                ("id",), (), (),
+                            ),
+                        ),
+                    )
+                    await ensure_relation_embeddings(
+                        session,
+                        tenant_a,
+                        source_ids[tenant_a],
+                        "b" * 64,
+                        snapshot,
+                        _IntegrationEmbeddingProvider(),
+                    )
+                    vector_scores = await find_semantic_relation_scores(
+                        session,
+                        tenant_a,
+                        source_ids[tenant_a],
+                        "b" * 64,
+                        "integration-768",
+                        [0.1] * 768,
+                    )
+                assert vector_scores == {"public.products": 1.0}
                 visible_rate_windows = (
                     await connection.execute(
                         text("SELECT tenant_id FROM tenant_query_rate_windows")

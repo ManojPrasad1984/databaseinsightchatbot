@@ -26,7 +26,10 @@ from app.providers.source_database import (
     validate_source_host_policy,
 )
 from app.services.schema_catalog import persist_schema_snapshot, schema_fingerprint
-from app.services.schema_embeddings import get_or_create_relation_embeddings
+from app.services.schema_embeddings import (
+    ensure_relation_embeddings,
+    find_semantic_relation_scores,
+)
 
 router = APIRouter(prefix="/queries", tags=["Queries"])
 _query_slots = asyncio.Semaphore(get_settings().limits.max_concurrent_queries)
@@ -243,27 +246,42 @@ async def _run_query(
         except ValueError:
             # Optional semantic retrieval must not take the safe lexical path down.
             embedding_provider = None
-        relation_embeddings = None
+        semantic_scores = None
         if embedding_provider is not None:
             try:
-                relation_embeddings = await get_or_create_relation_embeddings(
+                embedding_model = getattr(embedding_provider, "model", None)
+                if not isinstance(embedding_model, str) or not embedding_model.strip():
+                    raise EmbeddingProviderError("Embedding model identity is invalid.")
+                schema_hash = schema_fingerprint(schema)
+                await ensure_relation_embeddings(
                     session,
                     user.tenant_id,
                     data_source.id,
-                    schema_fingerprint(schema),
+                    schema_hash,
                     schema,
                     embedding_provider,
                 )
+                question_vectors = await embedding_provider.embed([request.question])
+                if len(question_vectors) != 1:
+                    raise EmbeddingProviderError("Question embedding response was incomplete.")
+                semantic_scores = await find_semantic_relation_scores(
+                    session,
+                    user.tenant_id,
+                    data_source.id,
+                    schema_hash,
+                    embedding_model,
+                    question_vectors[0],
+                )
             except (EmbeddingProviderError, ValueError):
-                embedding_provider = None
+                semantic_scores = None
         agent = SchemaQueryAgent(
             ai_provider,
             engine,
             source_settings.database_type,
             max_rows=settings.limits.max_query_rows,
-            embedding_provider=embedding_provider,
-            relation_embeddings=relation_embeddings,
+            embedding_provider=None,
             max_result_bytes=settings.limits.max_report_size_mb * 1024 * 1024,
+            semantic_scores=semantic_scores,
         )
         result = await agent.run(request.question, schema)
     except Exception:
