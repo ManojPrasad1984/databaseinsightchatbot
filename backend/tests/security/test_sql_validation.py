@@ -70,6 +70,13 @@ def test_sql_server_top_limit_is_clamped():
     assert "TOP 100" in result.sql.upper()
 
 
+def test_sqlglot_tsql_alias_used_by_provider_adapters_is_supported():
+    result = validate_read_query("SELECT TOP 10 [id] FROM [dbo].[customers]", "tsql", 100)
+
+    assert result.dialect == "tsql"
+    assert "TOP 10" in result.sql.upper()
+
+
 @pytest.mark.parametrize("query", ["", "   ", "SELECT 1; SELECT 2"])
 def test_empty_or_multiple_statements_are_rejected(query):
     with pytest.raises(SQLValidationError):

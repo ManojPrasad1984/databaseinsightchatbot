@@ -21,6 +21,7 @@ _DIALECTS = {
     "postgres": "postgres",
     "sqlserver": "tsql",
     "mssql": "tsql",
+    "tsql": "tsql",
     "mysql": "mysql",
     "oracle": "oracle",
 }
