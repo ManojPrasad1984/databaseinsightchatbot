@@ -17,6 +17,13 @@ type SchemaColumn = { name: string; data_type: string; nullable: boolean }
 type Relation = { name: string; schema: string | null; kind: string; columns: SchemaColumn[] }
 type Row = Record<string, unknown>
 type QueryData = { columns: string[]; rows: Row[]; row_count: number; truncated: boolean }
+type QueryHistoryItem = {
+  query_id: string
+  data_source_id: string | null
+  question: string | null
+  status: string
+  created_at: string
+}
 type QueryResponse = {
   query_id: string
   schema_snapshot_id: string | null
@@ -88,6 +95,7 @@ export function App({ auth }: { auth: AuthSession }) {
   )
   const [savedUserId, setSavedUserId] = useState(devUserId)
   const [sources, setSources] = useState<DataSource[]>([])
+  const [queryHistoryState, setQueryHistoryState] = useState<{ identity: string; items: QueryHistoryItem[] } | null>(null)
   const [canManageSources, setCanManageSources] = useState(false)
   const [selectedSource, setSelectedSource] = useState('')
   const [showSourceForm, setShowSourceForm] = useState(false)
@@ -113,6 +121,7 @@ export function App({ auth }: { auth: AuthSession }) {
   const [schemaSettledKey, setSchemaSettledKey] = useState('')
   const [error, setError] = useState('')
   const [refreshCounter, setRefreshCounter] = useState(0)
+  const [historyRefreshCounter, setHistoryRefreshCounter] = useState(0)
 
   const identity = auth.mode === 'development' ? savedUserId : auth.identity ?? ''
   const authSession = useMemo<AuthSession>(
@@ -160,6 +169,17 @@ export function App({ auth }: { auth: AuthSession }) {
 
   useEffect(() => {
     let active = true
+    if (!identity) {
+      return () => { active = false }
+    }
+    request<{ items: QueryHistoryItem[] }>('/queries/history?limit=8')
+      .then((result) => { if (active) setQueryHistoryState({ identity, items: result.items }) })
+      .catch(() => { if (active) setQueryHistoryState({ identity, items: [] }) })
+    return () => { active = false }
+  }, [historyRefreshCounter, identity, request])
+
+  useEffect(() => {
+    let active = true
     if (!identity || !selectedSource) return
     const requestKey = `${selectedSource}:${refreshCounter}`
     request<SchemaResponse>(`/data-sources/${selectedSource}/schema`)
@@ -179,6 +199,7 @@ export function App({ auth }: { auth: AuthSession }) {
   }, [identity, request, refreshCounter, selectedSource])
 
   const currentSchema = schemaState?.sourceId === selectedSource ? schemaState : null
+  const queryHistory = queryHistoryState?.identity === identity ? queryHistoryState.items : []
   const relations = currentSchema?.relations ?? []
   const schemaHash = currentSchema?.schemaHash ?? ''
   const sourceBusy = Boolean(
@@ -261,6 +282,7 @@ export function App({ auth }: { auth: AuthSession }) {
         body: JSON.stringify({ data_source_id: sourceId, question: nextQuestion.trim() }),
       })
       setQueryState({ sourceId, question: nextQuestion.trim(), response: result })
+      setHistoryRefreshCounter((count) => count + 1)
       if (result.status === 'error' || result.status === 'rejected') setError(result.message)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'The query could not be completed.')
@@ -340,6 +362,11 @@ export function App({ auth }: { auth: AuthSession }) {
           {selected && <div className="source-meta"><span className="connection-dot" /><span>{selected.database_type}</span>{schemaHash && <span className="schema-hash" title={schemaHash}>Schema current</span>}{canManageSources && <button type="button" className="source-status-action" onClick={() => void setSourceStatus(selected, false)}>Disable</button>}</div>}
           {identity && activeSources.length === 0 && !sourceBusy && !error && <div className="empty-sources">No active sources have been configured for this tenant.</div>}
           {canManageSources && inactiveSources.length > 0 && <div className="inactive-sources"><div className="inactive-title">DISABLED SOURCES</div>{inactiveSources.map((source) => <div className="inactive-source" key={source.id}><span title={source.name}>{source.name}</span><button type="button" onClick={() => void setSourceStatus(source, true)}>Reactivate</button></div>)}</div>}
+        </section>
+
+        <section className="history-section">
+          <div className="section-heading"><span>RECENT QUESTIONS</span><span className="count-pill">{queryHistory.length}</span></div>
+          {queryHistory.length ? <div className="history-list">{queryHistory.map((item) => <button className="history-item" key={item.query_id} type="button" title={item.question ?? 'Earlier query'} onClick={() => { if (item.data_source_id && activeSources.some((source) => source.id === item.data_source_id)) setSelectedSource(item.data_source_id); setQuestion(item.question ?? '') }}><span>{item.question || 'Earlier query'}</span><small>{item.status} · {new Date(item.created_at).toLocaleDateString()}</small></button>)}</div> : <div className="schema-placeholder">Your recent questions will appear here.</div>}
         </section>
 
         <section className="schema-section">

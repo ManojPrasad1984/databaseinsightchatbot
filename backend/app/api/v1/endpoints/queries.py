@@ -1,6 +1,7 @@
 """Tenant-scoped natural-language query endpoint."""
 
 import asyncio
+from datetime import datetime
 from time import perf_counter
 from uuid import UUID
 
@@ -46,6 +47,72 @@ class QueryResponse(BaseModel):
     message: str
     generated_sql: str | None = None
     data: dict | None = None
+
+
+class QueryHistoryItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query_id: UUID
+    data_source_id: UUID | None
+    question: str | None
+    generated_sql: str | None
+    status: str
+    execution_duration_ms: int | None
+    rows_returned: int | None
+    error_code: str | None
+    created_at: datetime
+
+
+class QueryHistoryResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[QueryHistoryItem]
+    limit: int
+    offset: int
+
+
+@router.get("/history", response_model=QueryHistoryResponse)
+async def list_query_history(
+    limit: int = 20,
+    offset: int = 0,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> QueryHistoryResponse:
+    """Return only the authenticated user's recent query records."""
+
+    if not 1 <= limit <= 100 or offset < 0:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Limit must be between 1 and 100 and offset cannot be negative.",
+        )
+    result = await session.execute(
+        select(QueryHistory)
+        .where(
+            QueryHistory.tenant_id == user.tenant_id,
+            QueryHistory.user_id == user.id,
+        )
+        .order_by(QueryHistory.created_at.desc(), QueryHistory.id.desc())
+        .limit(limit)
+        .offset(offset)
+    )
+    return QueryHistoryResponse(
+        items=[
+            QueryHistoryItem(
+                query_id=item.id,
+                data_source_id=item.data_source_id,
+                question=item.question,
+                generated_sql=item.generated_sql,
+                status=item.execution_status,
+                execution_duration_ms=item.execution_duration_ms,
+                rows_returned=item.rows_returned,
+                error_code=item.error_code,
+                created_at=item.created_at,
+            )
+            for item in result.scalars().all()
+        ],
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.post("", response_model=QueryResponse)
@@ -108,7 +175,9 @@ async def _run_query(
 
     history = QueryHistory(
         tenant_id=user.tenant_id,
+        user_id=user.id,
         data_source_id=data_source.id,
+        question=request.question,
         execution_status="pending",
     )
     session.add(history)

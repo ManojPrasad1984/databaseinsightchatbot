@@ -284,8 +284,10 @@ class QueryHistory(TimestampMixin, Base):
         Uuid(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"),
         nullable=False,
     )
+    user_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True))
     conversation_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True))
     data_source_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True))
+    question: Mapped[str | None] = mapped_column(Text)
     generated_sql: Mapped[str | None] = mapped_column(Text)
     execution_status: Mapped[str] = mapped_column(
         String(30), default="pending", nullable=False
@@ -302,6 +304,12 @@ class QueryHistory(TimestampMixin, Base):
     name="fk_query_history_conversation_tenant",
         ),
         ForeignKeyConstraint(
+            ["user_id", "tenant_id"],
+            ["users.id", "users.tenant_id"],
+            ondelete="RESTRICT",
+            name="fk_query_history_user_tenant",
+        ),
+        ForeignKeyConstraint(
             ["data_source_id", "tenant_id"],
             ["data_sources.id", "data_sources.tenant_id"],
             ondelete="RESTRICT",
@@ -316,6 +324,7 @@ class QueryHistory(TimestampMixin, Base):
             name="ck_query_history_rows",
         ),
         Index("ix_query_history_tenant_created", "tenant_id", "created_at"),
+        Index("ix_query_history_tenant_user_created", "tenant_id", "user_id", "created_at"),
         Index("ix_query_history_tenant_status", "tenant_id", "execution_status"),
     )
 

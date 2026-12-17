@@ -22,6 +22,12 @@ button.nav-item { width:100%; border:0; background:transparent; text-align:left;
 .identity-save { width:100%; display:flex; justify-content:center; align-items:center; gap:6px; margin-top:7px; height:30px; border:1px solid #d2e9e6; border-radius:6px; color:#167b74; background:#edf8f6; font-size:10px; font-weight:650; }
 .dev-access p { margin:7px 1px 0; color:#9aa3aa; font-size:9px; line-height:1.45; }
 .source-section { margin:27px 2px 0; }
+.history-section { margin:20px 2px 0; }
+.history-list { display:grid; gap:5px; max-height:180px; overflow:auto; }
+.history-item { display:grid; gap:4px; width:100%; padding:8px 9px; border:1px solid transparent; border-radius:8px; background:transparent; color:var(--ink); text-align:left; cursor:pointer; }
+.history-item:hover { border-color:var(--line); background:#fff; }
+.history-item span { overflow:hidden; font-size:12px; text-overflow:ellipsis; white-space:nowrap; }
+.history-item small { color:var(--muted); font-size:10px; text-transform:capitalize; }
 .source-select-wrap { position:relative; display:flex; align-items:center; gap:8px; height:38px; border:1px solid #e4e9ec; border-radius:7px; padding:0 9px; color:#6e7b85; background:#fff; }
 .source-select-wrap select { width:100%; min-width:0; border:0; outline:0; appearance:none; background:transparent; color:#384650; font-size:11px; font-weight:600; cursor:pointer; }
 .source-select-wrap select:disabled { color:#a4adb4; }
@@ -193,7 +199,7 @@ tr:hover td { background:#fbfdfd; }
 @media (max-width: 760px) {
   .sidebar { width:62px; flex-basis:62px; align-items:center; padding:14px 8px; }
   .brand { justify-content:center; margin:0 0 26px; }
-  .brand>span:last-child,.workspace-label,.nav-item span:not(.nav-indicator),.dev-access,.source-section,.schema-section,.sidebar-footer { display:none; }
+.brand>span:last-child,.workspace-label,.nav-item span:not(.nav-indicator),.dev-access,.source-section,.history-section,.schema-section,.sidebar-footer { display:none; }
   .nav-item { justify-content:center; width:42px; padding:0; }
   button.nav-item { width:42px; }
   .nav-item.active .nav-indicator { position:absolute; right:4px; top:6px; }

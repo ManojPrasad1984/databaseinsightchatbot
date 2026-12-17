@@ -137,7 +137,9 @@ def test_query_endpoint_runs_and_persists_a_tenant_scoped_query():
         assert len(session.records) == 1
         history = session.records[0]
         assert history.tenant_id == tenant_id
+        assert history.user_id == user.id
         assert history.data_source_id == source_id
+        assert history.question == "Count active customers"
         assert history.generated_sql == "SELECT COUNT(*) FROM customers"
         assert "data_sources.tenant_id" in str(session.statement)
         assert "pg_try_advisory_xact_lock" in str(session.lock_statement[0])

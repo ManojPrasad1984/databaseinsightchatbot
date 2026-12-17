@@ -40,6 +40,7 @@ describe('tenant workspace source transitions', () => {
       if (path === '/api/v1/data-sources') {
         return mockResponse({ items: sources, can_manage: false })
       }
+      if (path === '/api/v1/queries/history') return mockResponse({ items: [] })
       if (path === '/api/v1/data-sources/source-a/schema') return mockResponse(schemaFor('orders'))
       if (path === '/api/v1/data-sources/source-b/schema') return mockResponse(schemaFor('products'))
       if (path === '/api/v1/queries') {
@@ -75,8 +76,10 @@ describe('tenant workspace source transitions', () => {
   })
 
   it('shows source management only when the tenant API grants it', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () =>
-      mockResponse({ items: [], can_manage: true })
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) =>
+      new URL(String(input), 'http://localhost').pathname === '/api/v1/queries/history'
+        ? mockResponse({ items: [] })
+        : mockResponse({ items: [], can_manage: true })
     ) as unknown as typeof fetch)
     render(<App auth={{ mode: 'entra', identity: 'admin@example.test', getHeaders: async () => ({}) }} />)
 
@@ -93,6 +96,7 @@ describe('tenant workspace source transitions', () => {
       if (path === '/api/v1/data-sources' && !init?.method) {
         return mockResponse({ items: managedSources, can_manage: true })
       }
+      if (path === '/api/v1/queries/history') return mockResponse({ items: [] })
       if (path === '/api/v1/data-sources/source-a/schema') return mockResponse(schemaFor('orders'))
       if (path === '/api/v1/data-sources/source-a' && init?.method === 'PATCH') {
         const body = JSON.parse(String(init.body)) as { is_active: boolean }
@@ -113,5 +117,23 @@ describe('tenant workspace source transitions', () => {
     await user.click(screen.getByRole('button', { name: 'Reactivate' }))
     await screen.findByRole('option', { name: 'Orders database' })
     expect(screen.getByRole('button', { name: 'Disable' })).toBeTruthy()
+  })
+
+  it('shows the signed-in user recent questions and restores one to the composer', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      if (path === '/api/v1/data-sources') return mockResponse({ items: sources, can_manage: false })
+      if (path.endsWith('/schema')) return mockResponse(schemaFor('orders'))
+      if (path === '/api/v1/queries/history') return mockResponse({ items: [{
+        query_id: 'history-1', data_source_id: 'source-a', question: 'Count orders',
+        status: 'completed', created_at: '2026-12-17T00:00:00Z',
+      }] })
+      throw new Error(`Unexpected request: ${path}`)
+    }) as unknown as typeof fetch)
+
+    render(<App auth={{ mode: 'entra', identity: 'analyst@example.test', getHeaders: async () => ({}) }} />)
+    const previousQuestion = await screen.findByRole('button', { name: /Count orders/ })
+    await userEvent.setup().click(previousQuestion)
+    expect((screen.getByRole('textbox', { name: 'Question' }) as HTMLTextAreaElement).value).toBe('Count orders')
   })
 })
