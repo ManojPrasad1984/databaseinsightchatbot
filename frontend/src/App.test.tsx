@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { App } from './App'
@@ -87,6 +87,31 @@ describe('tenant workspace source transitions', () => {
     await userEvent.setup().click(screen.getByRole('button', { name: 'Add data source' }))
     expect(screen.getByRole('dialog', { name: 'Connect a data source' })).toBeTruthy()
     expect(screen.getByText('Password environment variable')).toBeTruthy()
+  })
+
+  it('rejects a pasted password before sending a data source request', async () => {
+    const calls: Array<{ path: string; method?: string }> = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      calls.push({ path, method: init?.method })
+      return path.endsWith('/queries/history')
+        ? mockResponse({ items: [] })
+        : mockResponse({ items: [], can_manage: true })
+    }) as unknown as typeof fetch)
+    render(<App auth={{ mode: 'entra', identity: 'admin@example.test', getHeaders: async () => ({}) }} />)
+
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Add data source' }))
+    await user.type(screen.getByLabelText('Display name'), 'Local warehouse')
+    await user.type(screen.getByLabelText('Host'), 'db.example.test')
+    await user.type(screen.getByLabelText('Database or service name'), 'warehouse')
+    await user.type(screen.getByLabelText('Read-only username'), 'reader')
+    await user.type(screen.getByPlaceholderText('WAREHOUSE_PASSWORD'), 'sample-password-value')
+    fireEvent.submit(screen.getByRole('dialog').querySelector('form')!)
+
+    const alerts = screen.getAllByRole('alert')
+    expect(alerts.some((alert) => alert.textContent?.includes('Do not paste the database password'))).toBe(true)
+    expect(calls.some((call) => call.path === '/api/v1/data-sources' && call.method === 'POST')).toBe(false)
   })
 
   it('lets tenant admins disable and reactivate a data source', async () => {

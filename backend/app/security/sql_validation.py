@@ -46,12 +46,41 @@ _FORBIDDEN_FUNCTIONS = {
     "BENCHMARK",
     "DBMS_LOCK.SLEEP",
     "DBMS_PIPE.RECEIVE_MESSAGE",
+    # Oracle network packages and methods are parsed as anonymous SQL
+    # functions (for example, SYS.UTL_HTTP.REQUEST becomes REQUEST). A SELECT
+    # statement can therefore still perform outbound network activity.
+    "GETADDRINFO",
+    "GET_HOST_ADDRESS",
+    "GET_HOST_NAME",
+    "GETNAMEINFO",
+    "HTTPURITYPE",
+    "OPEN_CONNECTION",
+    "REQUEST",
+    "SEND_REQUEST",
+    "UTL_HTTP",
     "LOAD_FILE",
+    # SQL Server external data access functions can read files or contact
+    # another server while appearing in a SELECT expression.
+    "OPENQUERY",
+    "OPENROWSET",
+    "OPENDATASOURCE",
+    # PostgreSQL advisory locks, session mutation, and notifications have
+    # side effects despite being callable from SELECT.
     "PG_ADVISORY_LOCK",
+    "PG_ADVISORY_XACT_LOCK",
+    "PG_ADVISORY_XACT_LOCK_SHARED",
+    "PG_ADVISORY_LOCK_SHARED",
+    "PG_NOTIFY",
+    "PG_CANCEL_BACKEND",
+    "PG_TERMINATE_BACKEND",
+    "SET_CONFIG",
     "PG_READ_BINARY_FILE",
     "PG_READ_FILE",
     "PG_SLEEP",
-    "PG_TERMINATE_BACKEND",
+    # MySQL named locks mutate shared server state.
+    "GET_LOCK",
+    "RELEASE_LOCK",
+    "RELEASE_ALL_LOCKS",
     "SLEEP",
     "XP_CMDSHELL",
 }

@@ -38,7 +38,13 @@ def test_read_queries_are_normalized_and_bounded(dialect, query):
         ("postgresql", "SELECT * INTO backup FROM customers"),
         ("postgresql", "SELECT * FROM customers FOR UPDATE"),
         ("postgresql", "SELECT pg_sleep(30)"),
+        ("postgresql", "SELECT pg_notify('channel', 'payload')"),
+        ("postgresql", "SELECT set_config('app.tenant_id', 'other', false)"),
         ("mysql", "SELECT SLEEP(30)"),
+        ("mysql", "SELECT GET_LOCK('shared-resource', 1)"),
+        ("oracle", "SELECT SYS.UTL_HTTP.REQUEST('https://example.invalid') FROM customers"),
+        ("oracle", "SELECT UTL_INADDR.GET_HOST_ADDRESS('example.invalid') FROM customers"),
+        ("sqlserver", "SELECT * FROM OPENROWSET(BULK 'C:\\secret.txt', SINGLE_CLOB) AS contents"),
         ("postgresql", "SELECT 1; DELETE FROM customers"),
     ],
 )

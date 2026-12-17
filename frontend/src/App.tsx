@@ -233,6 +233,10 @@ export function App({ auth }: { auth: AuthSession }) {
 
   async function registerDataSource(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(sourceForm.password_reference.trim())) {
+      setError('Enter the password environment variable name only. Do not paste the database password here.')
+      return
+    }
     setRegisteringSource(true)
     setError('')
     try {
@@ -457,7 +461,7 @@ export function App({ auth }: { auth: AuthSession }) {
               <label>Port<input type="number" min={1} max={65535} value={sourceForm.port} onChange={(event) => setSourceForm({ ...sourceForm, port: event.target.value })} placeholder="Default" /></label>
               <label>Database or service name<input required maxLength={255} value={sourceForm.database_name} onChange={(event) => setSourceForm({ ...sourceForm, database_name: event.target.value })} /></label>
               <label>Read-only username<input required maxLength={255} value={sourceForm.username} onChange={(event) => setSourceForm({ ...sourceForm, username: event.target.value })} /></label>
-              <label>Password environment variable<input required maxLength={500} value={sourceForm.password_reference} onChange={(event) => setSourceForm({ ...sourceForm, password_reference: event.target.value })} placeholder="WAREHOUSE_PASSWORD" /><small>Enter the variable name only. The password must already be configured on the API host.</small></label>
+              <label>Password environment variable<input required maxLength={128} pattern="[A-Za-z_][A-Za-z0-9_]*" title="Enter an environment variable name, not the password value." autoComplete="off" spellCheck={false} value={sourceForm.password_reference} onChange={(event) => setSourceForm({ ...sourceForm, password_reference: event.target.value })} placeholder="WAREHOUSE_PASSWORD" /><small>Enter the variable name only. Never paste a password here. The password must already be configured on the API host.</small></label>
               <label>Connection security<select value={sourceForm.ssl_mode} onChange={(event) => setSourceForm({ ...sourceForm, ssl_mode: event.target.value })}><option value="require">Require encrypted connection</option><option value="verify-full">Verify server certificate</option><option value="disable">Disable encryption (local networks only)</option></select></label>
             </div>
             <footer><button type="button" className="dialog-cancel" onClick={() => setShowSourceForm(false)}>Cancel</button><button type="submit" className="dialog-submit" disabled={registeringSource}><Plus size={15} />{registeringSource ? 'Checking connection…' : 'Test and add source'}</button></footer>
