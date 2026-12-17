@@ -5,8 +5,10 @@ import asyncio
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.infrastructure.database.engine import get_database_engine
+from app.infrastructure.database.tenant_rate_limit import acquire_tenant_query_slot
 
 
 class _RollbackRlsFixture(Exception):
@@ -41,6 +43,7 @@ async def _verify_row_security(engine):
             "data_sources",
             "data_source_schema_snapshots",
             "schema_embeddings",
+            "tenant_query_rate_windows",
             "conversations",
             "messages",
             "query_history",
@@ -53,7 +56,8 @@ async def _verify_row_security(engine):
                     "FROM pg_class AS cls JOIN pg_namespace AS ns ON ns.oid = cls.relnamespace "
                     "WHERE ns.nspname = current_schema() AND cls.relname IN "
                     "('tenants', 'users', 'data_sources', 'data_source_schema_snapshots', "
-                    "'schema_embeddings', 'conversations', 'messages', 'query_history', 'audit_logs')"
+                    "'schema_embeddings', 'tenant_query_rate_windows', 'conversations', "
+                    "'messages', 'query_history', 'audit_logs')"
                 )
             )
         ).all()
@@ -63,7 +67,7 @@ async def _verify_row_security(engine):
 
         try:
             async with connection.begin():
-                now = datetime.now(timezone.utc)
+                now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
                 tenant_a, tenant_b = uuid4(), uuid4()
                 await connection.execute(text("SELECT set_config('app.identity_lookup', 'on', true)"))
                 for tenant_id in (tenant_a, tenant_b):
@@ -99,6 +103,14 @@ async def _verify_row_security(engine):
                             "now": now,
                         },
                     )
+                    await connection.execute(
+                        text(
+                            "INSERT INTO tenant_query_rate_windows "
+                            "(tenant_id, window_start, request_count) "
+                            "VALUES (:tenant, :now, 1)"
+                        ),
+                        {"tenant": tenant_id, "now": now},
+                    )
 
                 await connection.execute(
                     text("SELECT set_config('app.tenant_id', :tenant, true)"),
@@ -112,6 +124,19 @@ async def _verify_row_security(engine):
                     await connection.execute(text("SELECT tenant_id FROM schema_embeddings"))
                 ).scalars().all()
                 assert visible_embeddings == [tenant_a]
+                visible_rate_windows = (
+                    await connection.execute(
+                        text("SELECT tenant_id FROM tenant_query_rate_windows")
+                    )
+                ).scalars().all()
+                assert visible_rate_windows == [tenant_a]
+                async with AsyncSession(
+                    bind=connection,
+                    join_transaction_mode="create_savepoint",
+                ) as session:
+                    assert await acquire_tenant_query_slot(session, tenant_a, 2) is True
+                    assert await acquire_tenant_query_slot(session, tenant_a, 2) is False
+                    await session.commit()
                 hidden_update = await connection.execute(
                     text("UPDATE data_sources SET name = 'changed' WHERE id = :id"),
                     {"id": source_ids[tenant_b]},

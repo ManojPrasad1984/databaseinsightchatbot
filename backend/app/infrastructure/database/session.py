@@ -13,6 +13,7 @@ from app.infrastructure.database.models import (
     DataSourceSchemaSnapshot,
     Message,
     QueryHistory,
+    TenantQueryRateWindow,
     Tenant,
     User,
 )
@@ -24,6 +25,7 @@ _TENANT_SCOPED_MODELS = (
     DataSourceSchemaSnapshot,
     Message,
     QueryHistory,
+    TenantQueryRateWindow,
     User,
 )
 

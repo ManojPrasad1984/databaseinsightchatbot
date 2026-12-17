@@ -329,6 +329,21 @@ class QueryHistory(TimestampMixin, Base):
     )
 
 
+class TenantQueryRateWindow(Base):
+    __tablename__ = "tenant_query_rate_windows"
+
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"),
+        primary_key=True,
+    )
+    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    request_count: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("request_count >= 1", name="ck_tenant_query_rate_count"),
+    )
+
+
 class AuditLog(Base):
     __tablename__ = "audit_logs"
 

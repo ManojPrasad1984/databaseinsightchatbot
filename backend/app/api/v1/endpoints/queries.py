@@ -15,6 +15,7 @@ from app.api.authentication import get_current_user
 from app.api.dependencies import get_db_session
 from app.core.settings import get_settings
 from app.infrastructure.database.concurrency import acquire_global_query_slot
+from app.infrastructure.database.tenant_rate_limit import acquire_tenant_query_slot
 from app.infrastructure.database.models import DataSource, QueryHistory, User
 from app.providers.ai import create_ai_provider
 from app.providers.embeddings import EmbeddingProviderError, create_embedding_provider
@@ -160,6 +161,17 @@ async def ask_database(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail="The query service is at its shared concurrency limit. Try again shortly.",
                 headers={"Retry-After": "1"},
+            )
+        has_tenant_slot = await acquire_tenant_query_slot(
+            session,
+            user.tenant_id,
+            settings.limits.max_queries_per_tenant_per_minute,
+        )
+        if not has_tenant_slot:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="This tenant has reached its query rate limit. Try again next minute.",
+                headers={"Retry-After": "60"},
             )
         return await _run_query(request, user, session, data_source, settings)
 

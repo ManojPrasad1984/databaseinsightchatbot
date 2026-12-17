@@ -40,4 +40,5 @@ security:
 limits:
   max_query_rows: 5000
   max_concurrent_queries: 10
+  max_queries_per_tenant_per_minute: 30
   max_report_size_mb: 50
