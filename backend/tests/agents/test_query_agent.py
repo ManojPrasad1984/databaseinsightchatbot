@@ -2,7 +2,7 @@ import asyncio
 from datetime import date
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from app.agents.query_agent import SchemaQueryAgent
+from app.agents.query_agent import SchemaQueryAgent, _normalize_sqlserver_special_columns
 from app.providers.ai import AIProviderError
 from app.providers.embeddings import EmbeddingProviderError
 from app.infrastructure.database.tenant_ai_budget import (
@@ -107,6 +107,7 @@ def test_agent_retrieves_schema_validates_and_executes_generated_sql():
         assert result.schema_relations == ("customers",)
         assert "SELECT *" in provider.messages[0]["content"]
         assert "TotalRows" in provider.messages[0]["content"]
+        assert "STAsText()" in provider.messages[0]["content"]
         execution.assert_awaited_once_with(
             engine,
             "postgresql",
@@ -156,6 +157,28 @@ def test_agent_requests_clarification_when_model_cannot_answer():
         execution.assert_not_awaited()
 
     asyncio.run(run())
+
+
+def test_sqlserver_special_type_column_is_converted_for_driver_results():
+    relation = RelationMetadata(
+        schema="Person",
+        name="Address",
+        kind="table",
+        columns=(
+            ColumnMetadata("AddressID", "int", False, 1),
+            ColumnMetadata("SpatialLocation", "geography", True, None),
+        ),
+        primary_key=("AddressID",),
+        foreign_keys=(),
+        indexes=(),
+    )
+
+    sql = _normalize_sqlserver_special_columns(
+        "SELECT TOP 10 AddressID, SpatialLocation FROM [Person].[Address]",
+        (relation,),
+    )
+
+    assert "SpatialLocation.STAsText() AS [SpatialLocation]" in sql
 
 
 def test_agent_returns_validated_sql_when_execution_fails():

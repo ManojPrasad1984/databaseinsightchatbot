@@ -115,6 +115,10 @@ def test_query_endpoint_runs_and_persists_a_tenant_scoped_query():
                     new=AsyncMock(return_value="schema"),
                 ),
                 patch(
+                    "app.api.v1.endpoints.queries.get_latest_schema_snapshot",
+                    new=AsyncMock(return_value=None),
+                ),
+                patch(
                     "app.api.v1.endpoints.queries.persist_schema_snapshot",
                     new=AsyncMock(return_value=snapshot_id),
                 ),

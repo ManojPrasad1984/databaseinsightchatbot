@@ -1,4 +1,6 @@
 from sqlalchemy import create_engine, text
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from app.providers.schema_discovery import discover_schema
 
@@ -55,3 +57,87 @@ def test_discovery_can_select_an_explicit_schema():
         }
     finally:
         engine.dispose()
+
+
+def test_sql_server_discovery_includes_visible_user_schemas_and_skips_system_schemas():
+    class FakeInspector:
+        dialect = SimpleNamespace(name="mssql")
+        default_schema_name = "dbo"
+
+        def get_schema_names(self):
+            return ["dbo", "Person", "sys", "INFORMATION_SCHEMA"]
+
+        def get_table_names(self, schema=None):
+            return {"dbo": ["AWBuildVersion"], "Person": ["Address"]}.get(schema, [])
+
+        def get_view_names(self, schema=None):
+            return []
+
+        def get_pk_constraint(self, name, schema=None):
+            return {"constrained_columns": ["AddressID"] if name == "Address" else []}
+
+        def get_columns(self, name, schema=None):
+            column_name = "AddressID" if name == "Address" else "SystemInformationID"
+            return [{"name": column_name, "type": "INTEGER", "nullable": False}]
+
+        def get_foreign_keys(self, name, schema=None):
+            return []
+
+        def get_indexes(self, name, schema=None):
+            return []
+
+    with patch("app.providers.schema_discovery.inspect", return_value=FakeInspector()):
+        snapshot = discover_schema(object())
+
+    assert snapshot.schemas == ("dbo", "Person")
+    assert {(relation.schema, relation.name) for relation in snapshot.relations} == {
+        ("dbo", "AWBuildVersion"),
+        ("Person", "Address"),
+    }
+
+
+def test_sql_server_discovery_recovers_clr_column_types_from_catalog_metadata():
+    class FakeInspector:
+        dialect = SimpleNamespace(name="mssql")
+        default_schema_name = "dbo"
+
+        def get_schema_names(self):
+            return ["Person"]
+
+        def get_table_names(self, schema=None):
+            return ["Address"]
+
+        def get_view_names(self, schema=None):
+            return []
+
+        def get_pk_constraint(self, name, schema=None):
+            return {"constrained_columns": ["AddressID"]}
+
+        def get_columns(self, name, schema=None):
+            return [
+                {"name": "AddressID", "type": "INTEGER", "nullable": False},
+                {"name": "SpatialLocation", "type": "NULL", "nullable": True},
+            ]
+
+        def get_foreign_keys(self, name, schema=None):
+            return []
+
+        def get_indexes(self, name, schema=None):
+            return []
+
+    class FakeResult:
+        def __iter__(self):
+            return iter([("Person", "Address", "SpatialLocation", "geography")])
+
+    class FakeConnection:
+        def execute(self, statement, params):
+            assert "sys.types" in str(statement)
+            assert params == {"schemas": ["Person"]}
+            return FakeResult()
+
+    with patch("app.providers.schema_discovery.inspect", return_value=FakeInspector()):
+        snapshot = discover_schema(FakeConnection())
+
+    address = snapshot.relations[0]
+    spatial = next(column for column in address.columns if column.name == "SpatialLocation")
+    assert spatial.data_type == "geography"

@@ -32,7 +32,12 @@ from app.providers.source_database import (
     settings_from_data_source,
     validate_source_host_policy,
 )
-from app.services.schema_catalog import persist_schema_snapshot, schema_fingerprint
+from app.services.schema_catalog import (
+    get_latest_schema_snapshot,
+    persist_schema_snapshot,
+    schema_fingerprint,
+    schema_snapshot_from_dict,
+)
 from app.services.question_routing import QuestionRoute, classify_question
 from app.services.query_response_cache import query_response_cache
 from app.services.schema_embeddings import (
@@ -357,16 +362,23 @@ async def _run_query(
             settings.security.allowed_source_endpoints,
         )
         engine = create_source_engine(source_settings)
-        schema = await discover_source_schema(
-            engine,
-            source_settings.database_type,
+        stored_schema = await get_latest_schema_snapshot(
+            session, user.tenant_id, data_source.id
         )
-        schema_snapshot_id = await persist_schema_snapshot(
-            session,
-            user.tenant_id,
-            data_source.id,
-            schema,
-        )
+        if stored_schema is None:
+            schema = await discover_source_schema(
+                engine,
+                source_settings.database_type,
+            )
+            schema_snapshot_id = await persist_schema_snapshot(
+                session,
+                user.tenant_id,
+                data_source.id,
+                schema,
+            )
+        else:
+            schema_snapshot_id = stored_schema.id
+            schema = schema_snapshot_from_dict(stored_schema.schema_json)
         ai_provider = create_ai_provider(settings.ai)
         token_budget = None
         selected_ai_provider = os.environ.get("AI_PROVIDER", settings.ai.provider).strip().lower()

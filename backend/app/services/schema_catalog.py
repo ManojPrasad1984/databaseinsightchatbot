@@ -9,7 +9,13 @@ from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.infrastructure.database.models import DataSourceSchemaSnapshot
-from app.providers.schema_discovery import SchemaSnapshot
+from app.providers.schema_discovery import (
+    ColumnMetadata,
+    ForeignKeyMetadata,
+    IndexMetadata,
+    RelationMetadata,
+    SchemaSnapshot,
+)
 
 
 def schema_fingerprint(snapshot: SchemaSnapshot) -> str:
@@ -77,4 +83,59 @@ async def get_schema_snapshot(
             DataSourceSchemaSnapshot.tenant_id == tenant_id,
             DataSourceSchemaSnapshot.data_source_id == data_source_id,
         )
+    )
+
+
+async def get_latest_schema_snapshot(
+    session: AsyncSession,
+    tenant_id: UUID,
+    data_source_id: UUID,
+) -> DataSourceSchemaSnapshot | None:
+    """Load the newest persisted metadata for this tenant-owned source."""
+
+    return await session.scalar(
+        select(DataSourceSchemaSnapshot)
+        .where(
+            DataSourceSchemaSnapshot.tenant_id == tenant_id,
+            DataSourceSchemaSnapshot.data_source_id == data_source_id,
+        )
+        .order_by(DataSourceSchemaSnapshot.discovered_at.desc())
+        .limit(1)
+    )
+
+
+def schema_snapshot_from_dict(value: dict) -> SchemaSnapshot:
+    """Rebuild a typed schema snapshot from its JSON database representation."""
+
+    relations = tuple(
+        RelationMetadata(
+            schema=item.get("schema"),
+            name=item["name"],
+            kind=item["kind"],
+            columns=tuple(ColumnMetadata(**column) for column in item["columns"]),
+            primary_key=tuple(item["primary_key"]),
+            foreign_keys=tuple(
+                ForeignKeyMetadata(
+                    columns=tuple(key["columns"]),
+                    referred_schema=key.get("referred_schema"),
+                    referred_table=key["referred_table"],
+                    referred_columns=tuple(key["referred_columns"]),
+                )
+                for key in item["foreign_keys"]
+            ),
+            indexes=tuple(
+                IndexMetadata(
+                    name=index.get("name"),
+                    columns=tuple(index["columns"]),
+                    unique=index["unique"],
+                )
+                for index in item["indexes"]
+            ),
+        )
+        for item in value["relations"]
+    )
+    return SchemaSnapshot(
+        dialect=value["dialect"],
+        schemas=tuple(value["schemas"]),
+        relations=relations,
     )

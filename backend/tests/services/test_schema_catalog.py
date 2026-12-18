@@ -9,7 +9,11 @@ from app.providers.schema_discovery import (
     RelationMetadata,
     SchemaSnapshot,
 )
-from app.services.schema_catalog import persist_schema_snapshot, schema_fingerprint
+from app.services.schema_catalog import (
+    persist_schema_snapshot,
+    schema_fingerprint,
+    schema_snapshot_from_dict,
+)
 
 
 def _snapshot():
@@ -39,6 +43,15 @@ def test_schema_fingerprint_is_stable_and_contains_no_rows():
     assert schema_fingerprint(snapshot) == schema_fingerprint(snapshot)
     assert len(schema_fingerprint(snapshot)) == 64
     assert "rows" not in snapshot.to_dict()
+
+
+def test_schema_snapshot_json_round_trip_preserves_qualified_relations():
+    snapshot = _snapshot()
+    restored = schema_snapshot_from_dict(snapshot.to_dict())
+
+    assert restored == snapshot
+    assert restored.relations[0].schema == "public"
+    assert restored.relations[0].name == "customers"
 
 
 def test_schema_snapshot_upsert_is_atomic_and_tenant_scoped():

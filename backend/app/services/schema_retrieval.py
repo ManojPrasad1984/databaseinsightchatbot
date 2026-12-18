@@ -30,7 +30,7 @@ def _tokens(value: str) -> list[str]:
 
 
 def _relation_terms(relation: RelationMetadata) -> list[str]:
-    terms = [relation.name]
+    terms = [relation.name, relation.schema or ""]
     terms.extend(column.name for column in relation.columns)
     terms.extend(relation.primary_key)
     for foreign_key in relation.foreign_keys:

@@ -26,6 +26,8 @@ def test_general_questions_do_not_require_a_data_source(question):
         "Which products had the highest revenue last quarter?",
         "Give the names of tables you have access to",
         "What is the name of the ErrorLog table?",
+        "Give me top 10 list from Person.Address",
+        "Show rows from [Person].[Address]",
         "List customers in the database",
     ],
 )

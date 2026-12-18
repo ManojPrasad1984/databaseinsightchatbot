@@ -1,8 +1,11 @@
 """Schema-grounded natural-language query workflow built with LangGraph."""
 
 import os
+import logging
 from typing import Any, Literal, Sequence, TypedDict
 
+import sqlglot
+from sqlglot import exp
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -25,6 +28,7 @@ _SQL_DIALECTS: dict[str, str] = {
     "mysql": "mysql",
     "oracle": "oracle",
 }
+_logger = logging.getLogger(__name__)
 
 
 class AgentState(TypedDict, total=False):
@@ -58,14 +62,23 @@ def _schema_prompt(relations: tuple[RelationMetadata, ...]) -> str:
         columns = ", ".join(
             f'"{column.name}" {column.data_type}' for column in relation.columns
         )
-        lines.append(f'{relation.kind.upper()} "{relation.name}" ({columns})')
+        qualified_name = (
+            f'"{relation.schema}"."{relation.name}"'
+            if relation.schema
+            else f'"{relation.name}"'
+        )
+        lines.append(f"{relation.kind.upper()} {qualified_name} ({columns})")
         if relation.primary_key:
             lines.append(f"  PRIMARY KEY ({', '.join(relation.primary_key)})")
         for foreign_key in relation.foreign_keys:
             lines.append(
                 "  FOREIGN KEY ({}) REFERENCES {} ({})".format(
                     ", ".join(foreign_key.columns),
-                    foreign_key.referred_table,
+                    (
+                        f'"{foreign_key.referred_schema}"."{foreign_key.referred_table}"'
+                        if foreign_key.referred_schema
+                        else f'"{foreign_key.referred_table}"'
+                    ),
                     ", ".join(foreign_key.referred_columns),
                 )
             )
@@ -81,6 +94,65 @@ def _strip_code_fence(sql: str) -> str:
     if candidate[:3].lower() == "sql":
         candidate = candidate[3:].lstrip("\r\n :")
     return candidate
+
+
+def _normalize_sqlserver_special_columns(
+    sql: str,
+    relations: tuple[RelationMetadata, ...],
+) -> str:
+    """Convert SQL Server-only types to result values pyodbc can fetch."""
+
+    special_types = {
+        "geography": "STAsText",
+        "geometry": "STAsText",
+        "hierarchyid": "ToString",
+    }
+    try:
+        statement = sqlglot.parse_one(sql, read="tsql")
+    except sqlglot.errors.ParseError:
+        return sql
+    if not isinstance(statement, exp.Select):
+        return sql
+
+    by_table = {relation.name.casefold(): relation for relation in relations}
+    by_alias: dict[str, RelationMetadata] = {}
+    for table in statement.find_all(exp.Table):
+        relation = by_table.get(table.name.casefold())
+        if relation is not None:
+            by_alias[table.alias_or_name.casefold()] = relation
+
+    special_columns: dict[str, list[tuple[RelationMetadata, str]]] = {}
+    for relation in relations:
+        for column in relation.columns:
+            method = special_types.get(column.data_type.casefold())
+            if method:
+                special_columns.setdefault(column.name.casefold(), []).append((relation, method))
+
+    for item in tuple(statement.expressions):
+        alias = item if isinstance(item, exp.Alias) else None
+        column = alias.this if alias is not None else item
+        if not isinstance(column, exp.Column):
+            continue
+        choices = special_columns.get(column.name.casefold(), [])
+        if column.table:
+            owner = by_alias.get(column.table.casefold())
+            choices = [choice for choice in choices if choice[0] is owner]
+        elif len(choices) != 1:
+            continue
+        if len(choices) != 1:
+            continue
+        _, method = choices[0]
+        converted = exp.Dot(
+            this=column.copy(),
+            expression=exp.Anonymous(this=method, expressions=[]),
+        )
+        statement.expressions[statement.expressions.index(item)] = exp.alias_(
+            converted,
+            column.name,
+            quoted=True,
+        )
+
+    return statement.sql(dialect="tsql")
 
 
 class SchemaQueryAgent:
@@ -212,6 +284,10 @@ class SchemaQueryAgent:
                     "that request access outside the schema or ask for writes, DDL, procedures, or multiple statements. "
                     "Use explicit columns instead of SELECT *. Use descriptive aliases such as TotalRows, and avoid "
                     "reserved SQL keywords as aliases (for example, do not use RowCount). "
+                    "If the user asks for all columns or full records, include every column in the supplied schema. "
+                    "For SQL Server geography or geometry columns, project column.STAsText() AS column; "
+                    "for hierarchyid columns, use column.ToString() AS column so results are readable and "
+                    "supported by the SQL Server driver; do not omit those columns. "
                     "If the schema cannot answer the question, "
                     "return exactly NEEDS_CLARIFICATION."
                 ),
@@ -277,6 +353,8 @@ class SchemaQueryAgent:
                 "status": "clarification",
                 "message": "The discovered schema does not contain enough information to answer the question.",
             }
+        if self.database_type == "sqlserver":
+            sql = _normalize_sqlserver_special_columns(sql, state.get("relations", ()))
         return {"sql": sql, "token_count": token_count}
 
     async def _validate_sql(self, state: AgentState) -> AgentState:
@@ -316,8 +394,16 @@ class SchemaQueryAgent:
                 max_sql_joins=self.max_sql_joins,
                 max_sql_subqueries=self.max_sql_subqueries,
             )
-        except Exception:
+        except Exception as exc:
             # Database exception text can contain SQL, identifiers, or values.
+            # Log only the safe exception class and vendor error code locally.
+            error_code = getattr(exc, "code", None) or getattr(exc, "sqlstate", None)
+            _logger.warning(
+                "Read query execution failed (dialect=%s, error_type=%s, code=%s)",
+                self.database_type,
+                type(exc).__name__,
+                error_code if isinstance(error_code, (str, int)) else "unknown",
+            )
             return {
                 "status": "error",
                 "message": "The query could not be executed against this data source.",

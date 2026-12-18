@@ -3,7 +3,7 @@
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from sqlalchemy import Connection, inspect
+from sqlalchemy import Connection, bindparam, inspect, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 
@@ -58,13 +58,45 @@ def discover_schema(
 ) -> SchemaSnapshot:
     """Inspect tables, views, keys, and indexes in explicitly selected schemas.
 
-    By default, discovery is limited to the connection's default schema. This
-    avoids inadvertently exposing catalog metadata from unrelated schemas.
-    The function issues catalog inspection calls only; it never selects rows.
+    By default, SQL Server discovery includes schemas visible to the connected
+    principal, excluding system schemas. Other dialects remain limited to the
+    connection's default schema. The function inspects catalog metadata only;
+    it never selects application rows.
     """
 
     inspector = inspect(connection)
-    selected_schemas = schemas or (inspector.default_schema_name,)
+    if schemas is not None:
+        selected_schemas = schemas
+    elif inspector.dialect.name == "mssql":
+        visible_schemas = tuple(
+            schema
+            for schema in inspector.get_schema_names()
+            if schema.casefold() not in {"sys", "information_schema"}
+        )
+        selected_schemas = visible_schemas or (inspector.default_schema_name,)
+    else:
+        selected_schemas = (inspector.default_schema_name,)
+    sqlserver_types: dict[tuple[str, str, str], str] = {}
+    if inspector.dialect.name == "mssql" and selected_schemas:
+        # SQLAlchemy's generic inspector reports SQL Server CLR types such as
+        # geography as NULL. Read only catalog metadata to recover exact names.
+        type_statement = text(
+            "SELECT s.name, o.name, c.name, t.name "
+            "FROM sys.objects AS o "
+            "JOIN sys.schemas AS s ON s.schema_id = o.schema_id "
+            "JOIN sys.columns AS c ON c.object_id = o.object_id "
+            "JOIN sys.types AS t ON t.user_type_id = c.user_type_id "
+            "WHERE o.type IN ('U', 'V') AND s.name IN :schemas"
+        ).bindparams(bindparam("schemas", expanding=True))
+        try:
+            for row in connection.execute(
+                type_statement, {"schemas": list(selected_schemas)}
+            ):
+                sqlserver_types[(row[0], row[1], row[2])] = row[3]
+        except Exception:
+            # Preserve the portable inspector fallback if catalog visibility
+            # is restricted; no database rows are read by this query.
+            sqlserver_types = {}
     relations: list[RelationMetadata] = []
 
     for schema in selected_schemas:
@@ -79,7 +111,9 @@ def discover_schema(
             columns = tuple(
                 ColumnMetadata(
                     name=column["name"],
-                    data_type=str(column["type"]),
+                    data_type=sqlserver_types.get(
+                        (schema or "", name, column["name"]), str(column["type"])
+                    ),
                     nullable=bool(column.get("nullable", True)),
                     primary_key_position=pk_positions.get(column["name"]),
                 )
