@@ -21,6 +21,10 @@ def _tokens(value: str) -> list[str]:
         split = [token for token in item.split("_") if token]
         parts.extend(split)
     expanded = set(parts)
+    if "people" in expanded:
+        expanded.add("person")
+    if "person" in expanded:
+        expanded.add("people")
     for token in tuple(expanded):
         if token.endswith("ies") and len(token) > 4:
             expanded.add(token[:-3] + "y")
@@ -111,6 +115,9 @@ def retrieve_schema(
                 1 - 0.75 + 0.75 * len(document) / average_length
             )
             score += inverse_frequency * (frequency * 2.5 / length_norm)
+        # Prefer an exact table-name match over a word that appears only in a
+        # shared schema name (for example, Person.Person vs every Person.* table).
+        score += 2.0 * len(set(_tokens(relation.name)) & query_terms)
         if score:
             scored.append((score, index, relation))
 

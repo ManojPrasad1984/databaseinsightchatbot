@@ -14,7 +14,7 @@ _DATA_ACTION = re.compile(
     re.IGNORECASE,
 )
 _DATA_SUBJECT = re.compile(
-    r"\b(database|tables?|columns?|rows?|records?|datasets?|data|customers?|clients?|orders?|products?|sales?|revenue|invoices?|employees?|categor(?:y|ies)|transactions?|accounts?|inventor(?:y|ies))\b",
+    r"\b(database|tables?|columns?|rows?|records?|datasets?|data|customers?|clients?|orders?|products?|sales?|revenue|invoices?|employees?|persons?|people|individuals?|categor(?:y|ies)|transactions?|accounts?|inventor(?:y|ies))\b",
     re.IGNORECASE,
 )
 _QUALIFIED_OBJECT = re.compile(

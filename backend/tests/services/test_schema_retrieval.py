@@ -68,6 +68,19 @@ def test_retrieval_requires_a_positive_limit(snapshot):
         retrieve_schema(snapshot, "customers", 0)
 
 
+@pytest.mark.parametrize("question", ["Give me list of persons", "Give me a list of people"])
+def test_person_entity_query_prefers_the_matching_person_table(question):
+    person_schema_tables = tuple(
+        RelationMetadata("Person", name, "table", (), (), (), ())
+        for name in ("Address", "AddressType", "EmailAddress", "Person", "PersonPhone")
+    )
+    schema = SchemaSnapshot("mssql", ("Person",), person_schema_tables)
+
+    relations = retrieve_schema(schema, question, max_relations=1)
+
+    assert [(relation.schema, relation.name) for relation in relations] == [("Person", "Person")]
+
+
 def test_semantic_retrieval_finds_related_names_without_keyword_overlap(snapshot):
     # The question says "stock on hand" while the schema calls it inventory.
     query_vector = [1.0, 0.0]

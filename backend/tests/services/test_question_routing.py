@@ -29,6 +29,9 @@ def test_general_questions_do_not_require_a_data_source(question):
         "Give me top 10 list from Person.Address",
         "Show rows from [Person].[Address]",
         "List customers in the database",
+        "Give me list of persons",
+        "Give me a list of people",
+        "Show me individuals",
     ],
 )
 def test_clear_data_questions_are_sent_to_the_guarded_sql_path(question):
