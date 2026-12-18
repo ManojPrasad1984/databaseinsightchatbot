@@ -188,4 +188,71 @@ describe('tenant workspace source transitions', () => {
     await userEvent.setup().click(previousQuestion)
     expect((screen.getByRole('textbox', { name: 'Question' }) as HTMLTextAreaElement).value).toBe('Count orders')
   })
+
+  it('offers schema-aware questions after the schema cannot answer', async () => {
+    let submitted: Record<string, unknown> | null = null
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      if (path === '/api/v1/data-sources') return mockResponse({ items: [sources[0]], can_manage: false })
+      if (path === '/api/v1/queries/history') return mockResponse({ items: [] })
+      if (path.endsWith('/schema')) return mockResponse({
+        schema_hash: 'people-schema',
+        schema: { relations: [{ name: 'Person', schema: 'Person', kind: 'table', columns: [
+          { name: 'FirstName', data_type: 'nvarchar', nullable: false },
+          { name: 'LastName', data_type: 'nvarchar', nullable: false },
+        ] }] },
+      })
+      if (path === '/api/v1/queries') {
+        submitted = JSON.parse(String(init?.body)) as Record<string, unknown>
+        return mockResponse({ query_id: 'clarify-1', schema_snapshot_id: null, status: 'clarification',
+          message: 'The discovered schema does not contain enough information to answer the question.',
+          ai_tokens_used: null, generated_sql: null, data: null })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    }) as unknown as typeof fetch)
+
+    const user = userEvent.setup()
+    render(<App auth={{ mode: 'entra', identity: 'analyst@example.test', getHeaders: async () => ({}) }} />)
+    await user.type(screen.getByRole('textbox', { name: 'Question' }), 'Give list of person')
+    await user.click(screen.getByRole('button', { name: 'Ask' }))
+    await screen.findByText('More context needed')
+    const suggestion = await screen.findByRole('button', { name: 'Show 10 people with first and last names' })
+    expect(screen.getByRole('button', { name: 'How many people are in the database?' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Show 10 addresses with city and postal code' })).toBeNull()
+    await user.click(suggestion)
+
+    expect(submitted).toMatchObject({ question: 'Show 10 people with first and last names' })
+  })
+
+  it('lets tenant admins refresh stored schema metadata', async () => {
+    const calls: Array<{ path: string; method?: string }> = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      calls.push({ path, method: init?.method })
+      if (path === '/api/v1/data-sources') return mockResponse({ items: [sources[0]], can_manage: true })
+      if (path === '/api/v1/queries/history') return mockResponse({ items: [] })
+      if (path.endsWith('/schema')) return mockResponse({
+        schema_hash: 'fresh-people-schema',
+        schema: { relations: [{ name: 'Person', schema: 'Person', kind: 'table', columns: [
+          { name: 'FirstName', data_type: 'nvarchar', nullable: false },
+          { name: 'LastName', data_type: 'nvarchar', nullable: false },
+        ] }] },
+      })
+      if (path.endsWith('/schema/refresh') && init?.method === 'POST') return mockResponse({
+        data_source_id: sources[0].id, snapshot_id: 'snapshot-new', schema_hash: 'fresh-people-schema',
+        schema: { relations: [{ name: 'Person', schema: 'Person', kind: 'table', columns: [
+          { name: 'FirstName', data_type: 'nvarchar', nullable: false },
+          { name: 'LastName', data_type: 'nvarchar', nullable: false },
+        ] }] },
+      })
+      throw new Error(`Unexpected request: ${path}`)
+    }) as unknown as typeof fetch)
+
+    const user = userEvent.setup()
+    render(<App auth={{ mode: 'entra', identity: 'admin@example.test', getHeaders: async () => ({}) }} />)
+    await screen.findByText('Person')
+    await user.click(screen.getByRole('button', { name: 'Refresh schema metadata' }))
+    expect((await screen.findByRole('status')).textContent).toContain('Schema refreshed: 1 tables and views found.')
+    expect(calls.some((call) => call.path.endsWith('/schema/refresh') && call.method === 'POST')).toBe(true)
+  })
 })

@@ -114,6 +114,10 @@ button.nav-item { width:100%; border:0; background:transparent; text-align:left;
 .suggestion-chip { padding:5px 9px; border:1px solid #e7ecee; border-radius:16px; color:#74818a; background:#fff; font-size:9px; transition:all .15s; }
 .suggestion-chip:hover:not(:disabled) { border-color:#bddbd7; color:#167d76; background:#f5fbfa; }
 .suggestion-chip:disabled { opacity:.55; }
+.retry-suggestions { display:flex; align-items:center; flex-wrap:wrap; gap:7px; padding:10px 16px; border-top:1px solid #edf0f1; }
+.retry-suggestions > span { margin-right:3px; color:#859198; font-size:9px; font-weight:700; letter-spacing:.08em; }
+.notice-banner { display:flex; align-items:center; gap:9px; margin:14px 0; padding:11px 13px; border:1px solid #cde7df; border-radius:9px; color:#197b67; background:#f2fbf7; font-size:12px; }
+.notice-banner button { margin-left:auto; border:0; color:inherit; background:transparent; cursor:pointer; font-size:16px; }
 .error-banner { display:flex; align-items:center; gap:9px; margin-top:18px; padding:11px 13px; border:1px solid #f2d6d2; border-radius:8px; color:#9b5148; background:#fff8f7; font-size:11px; }
 .error-banner svg { flex:none; }
 .error-banner span { flex:1; }

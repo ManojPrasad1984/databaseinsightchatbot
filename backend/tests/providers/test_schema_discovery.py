@@ -5,6 +5,11 @@ from unittest.mock import patch
 from app.providers.schema_discovery import discover_schema
 
 
+class FakeResultEmpty:
+    def __iter__(self):
+        return iter([])
+
+
 def test_discovery_returns_metadata_only_for_default_schema():
     engine = create_engine("sqlite+pysqlite:///:memory:")
     try:
@@ -127,13 +132,21 @@ def test_sql_server_discovery_recovers_clr_column_types_from_catalog_metadata():
 
     class FakeResult:
         def __iter__(self):
-            return iter([("Person", "Address", "SpatialLocation", "geography")])
+            return iter([
+                ("Person", "Address", "U", "AddressID", "int", False),
+                ("Person", "Address", "U", "SpatialLocation", "geography", True),
+            ])
 
     class FakeConnection:
         def execute(self, statement, params):
-            assert "sys.types" in str(statement)
             assert params == {"schemas": ["Person"]}
+            if "FROM sys.foreign_keys" in str(statement) or "SELECT s.name, o.name, i.name" in str(statement):
+                return FakeResultEmpty()
             return FakeResult()
+
+    class FakeResultEmpty:
+        def __iter__(self):
+            return iter([])
 
     with patch("app.providers.schema_discovery.inspect", return_value=FakeInspector()):
         snapshot = discover_schema(FakeConnection())
@@ -141,3 +154,55 @@ def test_sql_server_discovery_recovers_clr_column_types_from_catalog_metadata():
     address = snapshot.relations[0]
     spatial = next(column for column in address.columns if column.name == "SpatialLocation")
     assert spatial.data_type == "geography"
+
+
+def test_sql_server_catalog_discovery_includes_columns_omitted_by_generic_inspector():
+    class FakeInspector:
+        dialect = SimpleNamespace(name="mssql")
+        default_schema_name = "Person"
+
+        def get_schema_names(self):
+            return ["Person"]
+
+        def get_table_names(self, schema=None):
+            return ["Person"]
+
+        def get_view_names(self, schema=None):
+            return []
+
+        def get_pk_constraint(self, name, schema=None):
+            return {"constrained_columns": ["BusinessEntityID"]}
+
+        def get_columns(self, name, schema=None):
+            # Simulate SQLAlchemy/ODBC omitting several SQL Server columns.
+            return [{"name": "PersonType", "type": "NCHAR", "nullable": False}]
+
+        def get_foreign_keys(self, name, schema=None):
+            return []
+
+        def get_indexes(self, name, schema=None):
+            return []
+
+    class FakeResult:
+        def __iter__(self):
+            return iter([
+                ("Person", "Person", "U", "BusinessEntityID", "int", False),
+                ("Person", "Person", "U", "PersonType", "nchar", False),
+                ("Person", "Person", "U", "FirstName", "nvarchar", False),
+                ("Person", "Person", "U", "MiddleName", "nvarchar", True),
+                ("Person", "Person", "U", "LastName", "nvarchar", False),
+            ])
+
+    class FakeConnection:
+        def execute(self, statement, params):
+            if "FROM sys.foreign_keys" in str(statement) or "SELECT s.name, o.name, i.name" in str(statement):
+                return FakeResultEmpty()
+            return FakeResult()
+
+    with patch("app.providers.schema_discovery.inspect", return_value=FakeInspector()):
+        snapshot = discover_schema(FakeConnection())
+
+    person = snapshot.relations[0]
+    assert [column.name for column in person.columns] == [
+        "BusinessEntityID", "PersonType", "FirstName", "MiddleName", "LastName",
+    ]

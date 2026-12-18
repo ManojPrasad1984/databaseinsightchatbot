@@ -95,6 +95,23 @@ function getChartData(data: QueryData | null) {
   }
 }
 
+function getRetrySuggestions(relations: Relation[]) {
+  const allText = relations.map((relation) => `${relation.schema ?? ''}.${relation.name} ${relation.columns.map((column) => column.name).join(' ')}`).join(' ').toLowerCase()
+  const suggestions: string[] = []
+  const hasPeople = relations.some((relation) => /person/i.test(relation.name))
+  if (hasPeople) {
+    const person = relations.find((relation) => /person/i.test(relation.name) && relation.columns.some((column) => /firstname/i.test(column.name)))
+    if (person) suggestions.push('Show 10 people with first and last names')
+    if (relations.some((relation) => /employee/i.test(relation.name))) suggestions.push('Show 10 employees with their names')
+    suggestions.push('How many people are in the database?')
+  } else {
+    if (/\baddress\b/.test(allText)) suggestions.push('Show 10 addresses with city and postal code')
+    if (/\bproduct\b/.test(allText)) suggestions.push('Show 10 products with their names and prices')
+  }
+  if (!suggestions.length) suggestions.push('How many rows are in each table?', 'Show 10 recent records')
+  return [...new Set(suggestions)].slice(0, 3)
+}
+
 export function App({ auth }: { auth: AuthSession }) {
   const [devUserId, setDevUserId] = useState(() =>
     auth.mode === 'development' ? window.sessionStorage.getItem('database-insight-dev-user') ?? '' : '',
@@ -126,6 +143,7 @@ export function App({ auth }: { auth: AuthSession }) {
   const [sourceListSettledKey, setSourceListSettledKey] = useState('')
   const [schemaSettledKey, setSchemaSettledKey] = useState('')
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const [refreshCounter, setRefreshCounter] = useState(0)
   const [historyRefreshCounter, setHistoryRefreshCounter] = useState(0)
 
@@ -280,6 +298,23 @@ export function App({ auth }: { auth: AuthSession }) {
     }
   }
 
+  async function refreshSchema(source: DataSource) {
+    setError('')
+    setNotice('')
+    setBusy(true)
+    try {
+      const result = await request<SchemaResponse>(`/data-sources/${source.id}/schema/refresh`, { method: 'POST' })
+      setSchemaState({ sourceId: source.id, relations: result.schema.relations, schemaHash: result.schema_hash })
+      setSchemaSettledKey(`${source.id}:${refreshCounter}`)
+      setQueryState(null)
+      setNotice(`Schema refreshed: ${result.schema.relations.length.toLocaleString()} tables and views found.`)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not refresh this schema.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function runQuery(nextQuestion = question) {
     if (!nextQuestion.trim() || !identity) return
     const sourceId = selectedSource
@@ -369,7 +404,7 @@ export function App({ auth }: { auth: AuthSession }) {
             </select>
             <ChevronDown size={14} className="select-chevron" />
           </label>
-          {selected && <div className="source-meta"><span className="connection-dot" /><span>{selected.database_type}</span>{schemaHash && <span className="schema-hash" title={schemaHash}>Schema current</span>}{canManageSources && <button type="button" className="source-status-action" onClick={() => void setSourceStatus(selected, false)}>Disable</button>}</div>}
+          {selected && <div className="source-meta"><span className="connection-dot" /><span>{selected.database_type}</span>{schemaHash && <span className="schema-hash" title={schemaHash}>Schema current</span>}{canManageSources && <button type="button" className="source-status-action" onClick={() => void refreshSchema(selected)} disabled={busy || sourceBusy} title="Re-read tables and columns from the database" aria-label="Refresh schema metadata"><RefreshCw size={12} /></button>}{canManageSources && <button type="button" className="source-status-action" onClick={() => void setSourceStatus(selected, false)}>Disable</button>}</div>}
           {identity && activeSources.length === 0 && !sourceBusy && !error && <div className="empty-sources">No active sources have been configured for this tenant.</div>}
           {canManageSources && inactiveSources.length > 0 && <div className="inactive-sources"><div className="inactive-title">DISABLED SOURCES</div>{inactiveSources.map((source) => <div className="inactive-source" key={source.id}><span title={source.name}>{source.name}</span><button type="button" onClick={() => void setSourceStatus(source, true)}>Reactivate</button></div>)}</div>}
         </section>
@@ -432,6 +467,7 @@ export function App({ auth }: { auth: AuthSession }) {
           <div className="suggestion-row"><span className="suggestion-label">TRY ASKING</span>{['What can you help me with?', 'Show recent records', 'How many rows are in each table?'].map((sample) => <button className="suggestion-chip" key={sample} onClick={() => { setQuestion(sample); if (identity) void runQuery(sample) }} type="button" disabled={!identity || busy}>{sample}</button>)}</div>
 
           {error && <div className="error-banner" role="alert"><CircleHelp size={17} /><span>{error}</span><button type="button" onClick={() => setError('')} aria-label="Dismiss error">×</button></div>}
+          {notice && <div className="notice-banner" role="status"><Check size={16} /><span>{notice}</span><button type="button" onClick={() => setNotice('')} aria-label="Dismiss message">×</button></div>}
 
           {!identity && auth.mode === 'development' && <section className="welcome-card"><div className="welcome-icon"><LockKeyhole size={20} /></div><div><span className="welcome-step">STEP 1</span><h2>Connect your local user</h2><p>Enter the UUID of an active local user in the left panel. The API checks the user and tenant before showing any data.</p></div></section>}
           {identity && !selectedSource && !sourceBusy && sources.length === 0 && <section className="welcome-card"><div className="welcome-icon"><Database size={20} /></div><div><span className="welcome-step">NEXT STEP</span><h2>No data sources yet</h2><p>{canManageSources ? 'Add a read-only database connection to begin exploring your data.' : 'Ask your tenant administrator to add a read-only database connection.'}</p></div>{canManageSources && <button type="button" className="welcome-action" onClick={openSourceForm}><Plus size={15} /> Add data source</button>}</section>}
@@ -442,6 +478,7 @@ export function App({ auth }: { auth: AuthSession }) {
             <section className="result-card">
               <div className="result-header"><div className="result-title-wrap"><span className={`result-status ${response.status}`}><span /></span><div><div className="result-heading">{response.status === 'completed' ? 'Query complete' : response.status === 'answered' ? 'AI answer' : response.status === 'clarification' ? 'More context needed' : response.status === 'rejected' ? 'Query blocked' : response.status === 'budget_exceeded' ? 'Daily AI token limit reached' : 'Request unavailable'}</div><div className="result-subtitle">{recentQuestion}{response.ai_tokens_used ? ` · ${response.ai_tokens_used.toLocaleString()} AI tokens` : ''}</div></div></div>{response.data && <div className="export-actions"><button type="button" className="export-button" onClick={exportPdfReport}><FileDown size={15} /> Export PDF report</button><button type="button" className="export-button secondary" onClick={() => downloadCsv(response.data!)}><Download size={15} /> CSV</button></div>}</div>
               <div className={`result-message ${response.status}`}>{response.message}</div>
+              {!response.data && ['clarification', 'error', 'rejected'].includes(response.status) && <div className="retry-suggestions" aria-label="Suggested questions"><span>TRY THESE</span>{getRetrySuggestions(relations).map((sample) => <button className="suggestion-chip" key={sample} onClick={() => { setQuestion(sample); void runQuery(sample) }} type="button" disabled={!identity || busy || !selectedSource}>{sample}</button>)}</div>}
               {response.generated_sql && <div className="sql-panel"><button type="button" className="sql-heading" onClick={() => setShowSql((visible) => !visible)}><span><FileCode2 size={15} /> GENERATED SQL</span><ChevronDown size={15} className={showSql ? '' : 'rotated'} /></button>{showSql && <pre><code>{response.generated_sql}</code></pre>}</div>}
               {response.data && <>
                 <div className="result-toolbar"><div><Table2 size={15} /><strong>Results</strong><span>{response.data.row_count.toLocaleString()} row{response.data.row_count === 1 ? '' : 's'}</span>{response.data.truncated && <span className="truncated-label">Result limit reached</span>}</div><span className="snapshot-label" title={response.schema_snapshot_id ?? undefined}><Braces size={13} /> Schema version saved</span></div>

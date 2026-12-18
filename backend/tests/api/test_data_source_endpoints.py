@@ -9,7 +9,7 @@ from app.api.dependencies import get_db_session
 from app.core.settings import get_settings
 from app.infrastructure.database.models import DataSource, DataSourceSchemaSnapshot, User
 from app.main import app
-from app.providers.schema_discovery import SchemaSnapshot
+from app.providers.schema_discovery import ColumnMetadata, RelationMetadata, SchemaSnapshot
 
 
 class SourceSession:
@@ -178,6 +178,69 @@ def test_tenant_admin_cannot_reference_a_secret_outside_tenant_allowlist():
         assert response.status_code == 422
         assert session.added == []
         create_engine.assert_not_called()
+
+    asyncio.run(run())
+
+
+def test_tenant_admin_refreshes_and_persists_a_new_schema_snapshot():
+    async def run():
+        tenant_id = uuid4()
+        source_id = uuid4()
+        user = User(id=uuid4(), tenant_id=tenant_id, is_tenant_admin=True)
+        session = SourceSession(_source(tenant_id, source_id))
+        snapshot = SchemaSnapshot(
+            dialect="mssql",
+            schemas=("Person",),
+            relations=(RelationMetadata(
+                schema="Person", name="Person", kind="table",
+                columns=(ColumnMetadata("FirstName", "nvarchar", False, None),
+                         ColumnMetadata("LastName", "nvarchar", False, None)),
+                primary_key=("BusinessEntityID",), foreign_keys=(), indexes=(),
+            ),),
+        )
+        _overrides(user, session)
+        engine = MagicMock()
+        engine.dispose = AsyncMock()
+        try:
+            with (
+                patch("app.api.v1.endpoints.data_sources.get_settings", return_value=MagicMock(environment="local", security=MagicMock(allowed_source_endpoints=[]))),
+                patch("app.api.v1.endpoints.data_sources.settings_from_data_source", return_value=MagicMock(host="private.internal", port=1433, database_type="sqlserver")),
+                patch("app.api.v1.endpoints.data_sources.validate_source_host_policy"),
+                patch("app.api.v1.endpoints.data_sources.create_source_engine", return_value=engine),
+                patch("app.api.v1.endpoints.data_sources.discover_source_schema", new=AsyncMock(return_value=snapshot)),
+                patch("app.api.v1.endpoints.data_sources.persist_schema_snapshot", new=AsyncMock(return_value=uuid4())) as persist,
+            ):
+                transport = httpx.ASGITransport(app=app)
+                async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                    response = await client.post(f"/api/v1/data-sources/{source_id}/schema/refresh")
+        finally:
+            app.dependency_overrides.clear()
+
+        assert response.status_code == 200
+        assert response.json()["schema"]["relations"][0]["columns"][0]["name"] == "FirstName"
+        assert "data_sources.tenant_id" in str(session.statement)
+        assert session.committed
+        assert any(getattr(item, "event_type", None) == "data_source.schema_refreshed" for item in session.added)
+        persist.assert_awaited_once()
+        engine.dispose.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+def test_non_admin_cannot_refresh_schema():
+    async def run():
+        user = User(id=uuid4(), tenant_id=uuid4(), is_tenant_admin=False)
+        session = SourceSession(None)
+        _overrides(user, session)
+        try:
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                response = await client.post(f"/api/v1/data-sources/{uuid4()}/schema/refresh")
+        finally:
+            app.dependency_overrides.clear()
+
+        assert response.status_code == 403
+        assert session.added == []
 
     asyncio.run(run())
 

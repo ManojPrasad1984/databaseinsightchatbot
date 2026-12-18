@@ -339,3 +339,74 @@ async def discover_data_source_schema(
         schema_hash=schema_fingerprint(snapshot),
         schema_metadata=snapshot.to_dict(),
     )
+
+
+@router.post("/{data_source_id}/schema/refresh", response_model=SchemaDiscoveryResponse)
+async def refresh_data_source_schema(
+    data_source_id: UUID,
+    user: User = Depends(require_tenant_admin),
+    session: AsyncSession = Depends(get_db_session),
+) -> SchemaDiscoveryResponse:
+    """Explicitly re-discover metadata and save a new versioned snapshot."""
+    source_result = await session.execute(
+        select(DataSource).where(
+            DataSource.id == data_source_id,
+            DataSource.tenant_id == user.tenant_id,
+            DataSource.is_active.is_(True),
+        )
+    )
+    source = source_result.scalar_one_or_none()
+    if source is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Data source was not found.",
+        )
+
+    engine = None
+    try:
+        settings = settings_from_data_source(source, user.tenant_id)
+        app_settings = get_settings()
+        validate_source_host_policy(
+            settings.host,
+            settings.port,
+            settings.database_type,
+            app_settings.environment,
+            app_settings.security.allowed_source_endpoints,
+        )
+        engine = create_source_engine(settings)
+        snapshot = await discover_source_schema(engine, settings.database_type)
+        snapshot_id = await persist_schema_snapshot(
+            session,
+            user.tenant_id,
+            source.id,
+            snapshot,
+        )
+        schema_hash = schema_fingerprint(snapshot)
+        session.add(AuditLog(
+            tenant_id=user.tenant_id,
+            actor_user_id=user.id,
+            event_type="data_source.schema_refreshed",
+            resource_type="data_source",
+            resource_id=source.id,
+            details={"schema_hash": schema_hash, "relation_count": len(snapshot.relations)},
+        ))
+        await session.commit()
+    except Exception as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Schema refresh is unavailable for this data source. Check its connection and read-only permissions.",
+        ) from exc
+    finally:
+        if engine is not None:
+            try:
+                await engine.dispose()
+            except Exception:
+                pass
+
+    return SchemaDiscoveryResponse(
+        data_source_id=source.id,
+        snapshot_id=snapshot_id,
+        schema_hash=schema_hash,
+        schema_metadata=snapshot.to_dict(),
+    )
