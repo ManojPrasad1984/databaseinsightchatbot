@@ -59,6 +59,51 @@ describe('tenant workspace source transitions', () => {
     expect(submitted).toMatchObject({ data_source_id: null, question: 'Hi, what is your name?' })
   })
 
+  it('clears the question box after asking and shows server suggestions', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      if (path === '/api/v1/queries/history') return mockResponse({ items: [] })
+      if (path === '/api/v1/data-sources') return mockResponse({ items: [], can_manage: false })
+      if (path === '/api/v1/queries') {
+        return mockResponse({
+          query_id: 'q-1', schema_snapshot_id: null, status: 'clarification',
+          message: 'The discovered schema does not contain enough information to answer the question.',
+          ai_tokens_used: 5, generated_sql: null, data: null,
+          suggestions: ['Show total LineTotal by month from Sales.SalesOrderDetail using ModifiedDate'],
+        })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    }) as unknown as typeof fetch)
+
+    const user = userEvent.setup()
+    render(<App auth={{ mode: 'entra', identity: 'analyst@example.test', getHeaders: async () => ({}) }} />)
+    const box = screen.getByRole('textbox', { name: 'Question' }) as HTMLTextAreaElement
+    await user.type(box, 'Top products by margin')
+    await user.click(screen.getByRole('button', { name: 'Ask' }))
+
+    expect(await screen.findByText('CLOSEST QUESTIONS I CAN ANSWER')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Show total LineTotal by month from Sales.SalesOrderDetail using ModifiedDate' })).toBeTruthy()
+    expect(box.value).toBe('')
+  })
+
+  it('restores the question when the request fails', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      if (path === '/api/v1/queries/history') return mockResponse({ items: [] })
+      if (path === '/api/v1/data-sources') return mockResponse({ items: [], can_manage: false })
+      if (path === '/api/v1/queries') return mockResponse({ detail: 'Service unavailable' }, 503)
+      throw new Error(`Unexpected request: ${path}`)
+    }) as unknown as typeof fetch)
+
+    const user = userEvent.setup()
+    render(<App auth={{ mode: 'entra', identity: 'analyst@example.test', getHeaders: async () => ({}) }} />)
+    const box = screen.getByRole('textbox', { name: 'Question' }) as HTMLTextAreaElement
+    await user.type(box, 'Total sales by year')
+    await user.click(screen.getByRole('button', { name: 'Ask' }))
+
+    await waitFor(() => expect(box.value).toBe('Total sales by year'))
+  })
+
   it('does not show a previous source schema or result after switching sources', async () => {
     const calls: Array<{ path: string; init?: RequestInit }> = []
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

@@ -83,7 +83,32 @@ _FORBIDDEN_FUNCTIONS = {
     "RELEASE_ALL_LOCKS",
     "SLEEP",
     "XP_CMDSHELL",
+    "PG_SLEEP_FOR",
+    "PG_SLEEP_UNTIL",
+    # Functions that run a query held in a string would bypass the relation
+    # allowlist, because the inner query is never parsed or checked here.
+    "QUERY_TO_XML",
+    "QUERY_TO_XML_AND_XMLSCHEMA",
+    "QUERY_TO_XMLSCHEMA",
+    "CURSOR_TO_XML",
+    "TABLE_TO_XML",
+    "SCHEMA_TO_XML",
+    "DATABASE_TO_XML",
+    "GETXML",
+    "GETXMLTYPE",
+    "NEWCONTEXT",
+    "DBLINK",
+    "DBLINK_EXEC",
+    # Server file and large-object access.
+    "PG_LS_DIR",
+    "PG_STAT_FILE",
+    "LO_IMPORT",
+    "LO_EXPORT",
+    "LO_GET",
 }
+# A UNION/INTERSECT/EXCEPT chain longer than this is almost always a
+# generated query gone wrong (for example, one branch per year or category).
+_MAX_SET_OPERATIONS = 6
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,9 +158,34 @@ def validate_read_query(
 
     nodes = list(statement.walk())
     joins = list(statement.find_all(exp.Join))
-    subqueries = list(statement.find_all(exp.Subquery))
-    if len(nodes) > max_ast_nodes or len(joins) > max_joins or len(subqueries) > max_subqueries:
-        raise SQLValidationError("The query exceeds the configured complexity limits.")
+    # CTEs are named subqueries, so they share the subquery budget.
+    subqueries = list(statement.find_all(exp.Subquery)) + list(statement.find_all(exp.CTE))
+    if len(nodes) > max_ast_nodes:
+        raise SQLValidationError(
+            "The query is too complex (too many expressions). Ask a narrower question."
+        )
+    if len(joins) > max_joins:
+        raise SQLValidationError(
+            f"The query joins too many tables (limit {max_joins}). Ask about fewer related tables."
+        )
+    if len(subqueries) > max_subqueries:
+        raise SQLValidationError(
+            f"The query nests too many subqueries (limit {max_subqueries}). Ask a simpler question."
+        )
+    # SQL Server and Oracle write recursive CTEs without RECURSIVE, so also
+    # reject any CTE that reads from itself.
+    for with_clause in statement.find_all(exp.With):
+        if with_clause.args.get("recursive"):
+            raise SQLValidationError("Recursive queries are not allowed.")
+    for cte in statement.find_all(exp.CTE):
+        cte_name = cte.alias_or_name.casefold()
+        if cte_name and any(
+            table.name.casefold() == cte_name and not table.db
+            for table in cte.this.find_all(exp.Table)
+        ):
+            raise SQLValidationError("Recursive queries are not allowed.")
+    if len(list(statement.find_all(exp.SetOperation))) > _MAX_SET_OPERATIONS:
+        raise SQLValidationError("The query combines too many result sets with UNION.")
     for join in joins:
         if str(join.args.get("kind", "")).upper() == "CROSS":
             raise SQLValidationError("Cross joins are not allowed.")
@@ -181,7 +231,27 @@ def validate_read_query(
     # A generated query may request fewer rows, but a larger existing limit
     # must not override the application-level cap.
     existing_limit = statement.args.get("limit")
-    if existing_limit is not None:
+    if isinstance(existing_limit, exp.Fetch):
+        # Standard FETCH FIRST/NEXT n ROWS ONLY (Oracle, SQL Server OFFSET ...
+        # FETCH, PostgreSQL). PERCENT and WITH TIES can return more than n rows.
+        options = existing_limit.args.get("limit_options")
+        if options is not None and (
+            options.args.get("percent") or options.args.get("with_ties")
+        ):
+            raise SQLValidationError(
+                "FETCH with PERCENT or WITH TIES is not allowed; use a fixed row count."
+            )
+        count = existing_limit.args.get("count")
+        if count is None:
+            requested_rows = 1
+        elif isinstance(count, exp.Literal) and count.is_int and int(count.this) > 0:
+            requested_rows = int(count.this)
+        else:
+            raise SQLValidationError("Query limit must be a positive integer literal.")
+        capped = existing_limit.copy()
+        capped.set("count", exp.Literal.number(min(requested_rows, max_rows)))
+        statement.set("limit", capped)
+    elif existing_limit is not None:
         limit_value = existing_limit.expression
         if isinstance(limit_value, exp.Literal) and limit_value.is_int:
             statement.set(

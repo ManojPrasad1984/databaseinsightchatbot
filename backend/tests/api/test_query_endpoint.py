@@ -481,3 +481,46 @@ def test_query_endpoint_rejects_work_when_concurrency_slots_are_full():
         assert session.records == []
 
     asyncio.run(run())
+
+
+def test_write_request_gets_a_fixed_read_only_refusal_without_any_ai_call():
+    async def run():
+        user = User(id=uuid4(), tenant_id=uuid4(), identity_provider="local", is_active=True)
+        session = FakeSession(None)
+
+        async def current_user_override():
+            return user
+
+        async def session_override():
+            yield session
+
+        app.dependency_overrides[get_current_user] = current_user_override
+        app.dependency_overrides[get_db_session] = session_override
+        try:
+            with (
+                patch("app.api.v1.endpoints.queries.create_ai_provider") as create_provider,
+                patch(
+                    "app.api.v1.endpoints.queries.acquire_tenant_query_slot",
+                    new=AsyncMock(return_value=True),
+                ),
+                patch("app.api.v1.endpoints.queries.SchemaQueryAgent") as sql_agent,
+            ):
+                transport = httpx.ASGITransport(app=app)
+                async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                    response = await client.post(
+                        "/api/v1/queries",
+                        json={"question": "Delete all orders from 2011"},
+                    )
+        finally:
+            app.dependency_overrides.clear()
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["status"] == "answered"
+        assert "read-only" in body["message"]
+        assert "ask to view or count" in body["message"]
+        create_provider.assert_not_called()
+        sql_agent.assert_not_called()
+        assert session.records[0].execution_status == "answered"
+
+    asyncio.run(run())

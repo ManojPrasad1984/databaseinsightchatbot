@@ -37,6 +37,7 @@ type QueryResponse = {
   ai_tokens_used: number | null
   generated_sql: string | null
   data: QueryData | null
+  suggestions?: string[]
 }
 type SchemaResponse = { schema_hash: string; schema: { relations: Relation[] } }
 type AuthSession = {
@@ -316,11 +317,19 @@ export function App({ auth }: { auth: AuthSession }) {
   }
 
   async function runQuery(nextQuestion = question) {
-    if (!nextQuestion.trim() || !identity) return
+    const asked = nextQuestion.trim()
+    if (!asked || !identity || busy) return
+    if (asked.length < 3) {
+      setError('Enter a complete question, for example "Total sales by month for 2024".')
+      return
+    }
     const sourceId = selectedSource
     setBusy(true)
     setError('')
     setQueryState(null)
+    // Clear the box as soon as the question is sent; the question stays
+    // visible on the answer card and in recent questions.
+    setQuestion('')
     try {
       const result = await request<QueryResponse>('/queries', {
         method: 'POST',
@@ -330,6 +339,8 @@ export function App({ auth }: { auth: AuthSession }) {
       setHistoryRefreshCounter((count) => count + 1)
       if (result.status === 'error' || result.status === 'rejected') setError(result.message)
     } catch (reason) {
+      // Nothing was answered, so give the question back for a retry.
+      setQuestion((current) => current || asked)
       setError(reason instanceof Error ? reason.message : 'The query could not be completed.')
     } finally {
       setBusy(false)
@@ -478,7 +489,7 @@ export function App({ auth }: { auth: AuthSession }) {
             <section className="result-card">
               <div className="result-header"><div className="result-title-wrap"><span className={`result-status ${response.status}`}><span /></span><div><div className="result-heading">{response.status === 'completed' ? 'Query complete' : response.status === 'answered' ? 'AI answer' : response.status === 'clarification' ? 'More context needed' : response.status === 'rejected' ? 'Query blocked' : response.status === 'budget_exceeded' ? 'Daily AI token limit reached' : 'Request unavailable'}</div><div className="result-subtitle">{recentQuestion}{response.ai_tokens_used ? ` · ${response.ai_tokens_used.toLocaleString()} AI tokens` : ''}</div></div></div>{response.data && <div className="export-actions"><button type="button" className="export-button" onClick={exportPdfReport}><FileDown size={15} /> Export PDF report</button><button type="button" className="export-button secondary" onClick={() => downloadCsv(response.data!)}><Download size={15} /> CSV</button></div>}</div>
               <div className={`result-message ${response.status}`}>{response.message}</div>
-              {!response.data && ['clarification', 'error', 'rejected'].includes(response.status) && <div className="retry-suggestions" aria-label="Suggested questions"><span>TRY THESE</span>{getRetrySuggestions(relations).map((sample) => <button className="suggestion-chip" key={sample} onClick={() => { setQuestion(sample); void runQuery(sample) }} type="button" disabled={!identity || busy || !selectedSource}>{sample}</button>)}</div>}
+              {!response.data && (['clarification', 'error', 'rejected'].includes(response.status) || (response.suggestions?.length ?? 0) > 0) && <div className="retry-suggestions" aria-label="Suggested questions"><span>{response.status === 'answered' ? 'ASK YOUR DATA' : 'CLOSEST QUESTIONS I CAN ANSWER'}</span>{(response.suggestions?.length ? response.suggestions : getRetrySuggestions(relations)).map((sample) => <button className="suggestion-chip" key={sample} onClick={() => { setQuestion(sample); void runQuery(sample) }} type="button" disabled={!identity || busy || !selectedSource}>{sample}</button>)}</div>}
               {response.generated_sql && <div className="sql-panel"><button type="button" className="sql-heading" onClick={() => setShowSql((visible) => !visible)}><span><FileCode2 size={15} /> GENERATED SQL</span><ChevronDown size={15} className={showSql ? '' : 'rotated'} /></button>{showSql && <pre><code>{response.generated_sql}</code></pre>}</div>}
               {response.data && <>
                 <div className="result-toolbar"><div><Table2 size={15} /><strong>Results</strong><span>{response.data.row_count.toLocaleString()} row{response.data.row_count === 1 ? '' : 's'}</span>{response.data.truncated && <span className="truncated-label">Result limit reached</span>}</div><span className="snapshot-label" title={response.schema_snapshot_id ?? undefined}><Braces size={13} /> Schema version saved</span></div>

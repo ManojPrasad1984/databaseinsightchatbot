@@ -339,7 +339,9 @@ async def execute_read_query(
                 if len(rows) == max_rows:
                     truncated = True
                     break
-                row = dict(batch[0])
+                row = {
+                    key: _json_safe_value(value) for key, value in dict(batch[0]).items()
+                }
                 row_bytes = len(_json_bytes(row)) + 1
                 if remaining_bytes is not None and row_bytes > remaining_bytes:
                     truncated = True
@@ -355,6 +357,19 @@ async def execute_read_query(
             }
         finally:
             await transaction.rollback()
+
+
+def _json_safe_value(value: Any) -> Any:
+    """Replace binary values (images, hashes, rowversions) with a short label.
+
+    Raw bytes cannot be encoded as JSON and are not readable in a result table,
+    so return only their size, never their contents.
+    """
+
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        size = value.nbytes if isinstance(value, memoryview) else len(value)
+        return f"[binary data, {size:,} bytes]"
+    return value
 
 
 def _json_bytes(value: Any) -> bytes:

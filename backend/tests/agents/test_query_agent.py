@@ -135,7 +135,9 @@ def test_agent_rejects_unsafe_generated_sql_without_execution():
             result = await agent.run("Remove customers", schema_snapshot())
 
         assert result.status == "rejected"
-        assert result.generated_sql is None
+        # The rejected statement is shown for troubleshooting, never executed.
+        assert result.generated_sql == "DELETE FROM customers"
+        assert "Only SELECT queries are allowed." in result.message
         execution.assert_not_awaited()
 
     asyncio.run(run())
@@ -353,5 +355,123 @@ def test_agent_falls_back_to_lexical_retrieval_when_local_embeddings_are_down():
         })
 
         assert [relation.name for relation in retrieved["relations"]] == ["customers"]
+
+    asyncio.run(run())
+
+
+def test_sql_prompt_includes_todays_date_for_relative_periods():
+    async def run():
+        provider = FixedProvider("NEEDS_CLARIFICATION")
+        engine = MagicMock()
+        engine.dialect.name = "postgresql"
+        agent = SchemaQueryAgent(provider, engine, "postgresql")
+
+        await agent.run("What were our sales last month?", schema_snapshot())
+
+        from datetime import date
+
+        prompt = provider.messages[1]["content"]
+        assert f"Today's date: {date.today().isoformat()}" in prompt
+        assert "fiscal-year or quota" in provider.messages[0]["content"]
+
+    asyncio.run(run())
+
+
+class SequenceProvider:
+    def __init__(self, *responses):
+        self.responses = list(responses)
+        self.calls = []
+        self.last_token_count = 5
+
+    async def complete(self, messages):
+        self.calls.append(messages)
+        return self.responses.pop(0)
+
+    async def aclose(self):
+        return None
+
+
+def test_agent_retries_once_with_validator_feedback_after_a_rejected_query():
+    async def run():
+        provider = SequenceProvider("DELETE FROM customers", "SELECT id, name FROM customers")
+        engine = MagicMock()
+        engine.dialect.name = "postgresql"
+        execution = AsyncMock(
+            return_value={"columns": ["id"], "rows": [{"id": 1}], "row_count": 1, "truncated": False}
+        )
+
+        with patch("app.agents.query_agent.execute_read_query", execution):
+            result = await SchemaQueryAgent(provider, engine, "postgresql").run(
+                "List customers", schema_snapshot()
+            )
+
+        assert result.status == "completed"
+        assert len(provider.calls) == 2
+        retry_prompt = provider.calls[1][-1]["content"]
+        assert "Only SELECT queries are allowed." in retry_prompt
+        assert provider.calls[1][-2] == {"role": "assistant", "content": "DELETE FROM customers"}
+        assert result.token_count == 10
+        execution.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+def test_agent_retries_twice_with_database_errors_then_stops():
+    async def run():
+        provider = SequenceProvider(
+            "SELECT nme FROM customers",
+            "SELECT name2 FROM customers",
+            "SELECT name3 FROM customers",
+            "SELECT name FROM customers",
+        )
+        engine = MagicMock()
+        engine.dialect.name = "postgresql"
+        execution = AsyncMock(side_effect=RuntimeError('column "nme" does not exist'))
+
+        with patch("app.agents.query_agent.execute_read_query", execution):
+            result = await SchemaQueryAgent(provider, engine, "postgresql").run(
+                "List customer names", schema_snapshot()
+            )
+
+        assert result.status == "error"
+        assert len(provider.calls) == 3
+        assert 'column "nme" does not exist' in provider.calls[1][-1]["content"]
+        # Database error text goes only to the model, never to the user.
+        assert "nme" not in result.message
+        assert execution.await_count == 3
+
+    asyncio.run(run())
+
+
+def test_agent_reconsiders_once_after_needs_clarification():
+    async def run():
+        provider = SequenceProvider("NEEDS_CLARIFICATION", "SELECT id, name FROM customers")
+        engine = MagicMock()
+        engine.dialect.name = "postgresql"
+        execution = AsyncMock(
+            return_value={"columns": ["id"], "rows": [{"id": 1}], "row_count": 1, "truncated": False}
+        )
+        with patch("app.agents.query_agent.execute_read_query", execution):
+            result = await SchemaQueryAgent(provider, engine, "postgresql").run(
+                "Who is our best customer?", schema_snapshot()
+            )
+        assert result.status == "completed"
+        assert "Reconsider" in provider.calls[1][-1]["content"]
+
+    asyncio.run(run())
+
+
+def test_agent_stops_after_second_needs_clarification_and_offers_suggestions():
+    async def run():
+        provider = SequenceProvider("NEEDS_CLARIFICATION", "NEEDS_CLARIFICATION")
+        engine = MagicMock()
+        engine.dialect.name = "postgresql"
+        result = await SchemaQueryAgent(provider, engine, "postgresql").run(
+            "What is the weather in customers city?", schema_snapshot()
+        )
+        assert result.status == "clarification"
+        # The "reconsider" prompt is sent only once.
+        assert len(provider.calls) == 2
+        assert "Show 10 rows from public.customers" in result.suggestions
 
     asyncio.run(run())

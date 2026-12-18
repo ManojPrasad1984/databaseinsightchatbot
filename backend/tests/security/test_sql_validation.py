@@ -137,7 +137,7 @@ def test_query_exceeding_configured_join_limit_is_rejected_before_execution():
         "JOIN products p ON p.id = o.product_id"
     )
 
-    with pytest.raises(SQLValidationError, match="complexity limits"):
+    with pytest.raises(SQLValidationError, match="too many tables"):
         validate_read_query(sql, "postgresql", max_joins=1)
 
 
@@ -149,5 +149,80 @@ def test_cartesian_join_is_rejected():
 def test_query_with_too_many_ast_nodes_is_rejected():
     expression = " AND ".join(f"id = {number}" for number in range(30))
 
-    with pytest.raises(SQLValidationError, match="complexity limits"):
+    with pytest.raises(SQLValidationError, match="too complex"):
         validate_read_query(f"SELECT id FROM customers WHERE {expression}", "postgresql", max_ast_nodes=50)
+
+
+@pytest.mark.parametrize(
+    ("dialect", "query", "expected"),
+    [
+        ("oracle", "SELECT name FROM products ORDER BY price DESC FETCH FIRST 10 ROWS ONLY", "FETCH FIRST 10 ROWS ONLY"),
+        ("sqlserver", "SELECT name FROM products ORDER BY price DESC OFFSET 0 ROWS FETCH NEXT 10 ROWS ONLY", "FETCH NEXT 10 ROWS ONLY"),
+        ("postgresql", "SELECT name FROM products ORDER BY price DESC FETCH FIRST 10 ROWS ONLY", "FETCH FIRST 10 ROWS ONLY"),
+        ("oracle", "SELECT name FROM products ORDER BY price DESC FETCH FIRST 9000 ROWS ONLY", "FETCH FIRST 100 ROWS ONLY"),
+        ("sqlserver", "SELECT name FROM products ORDER BY price OFFSET 20 ROWS FETCH NEXT 9000 ROWS ONLY", "OFFSET 20 ROWS FETCH NEXT 100 ROWS ONLY"),
+        ("oracle", "SELECT name FROM products ORDER BY price FETCH FIRST ROW ONLY", "FETCH FIRST 1 ROWS ONLY"),
+    ],
+)
+def test_standard_fetch_limits_are_accepted_and_clamped(dialect, query, expected):
+    result = validate_read_query(query, dialect, 100)
+
+    assert expected in result.sql.upper()
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT name FROM products FETCH FIRST 10 PERCENT ROWS ONLY",
+        "SELECT name FROM products ORDER BY price FETCH FIRST 5 ROWS WITH TIES",
+    ],
+)
+def test_fetch_that_can_exceed_the_row_cap_is_rejected(query):
+    with pytest.raises(SQLValidationError):
+        validate_read_query(query, "oracle", 100)
+
+
+def test_recursive_cte_is_rejected():
+    sql = (
+        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) "
+        "SELECT x FROM n"
+    )
+    with pytest.raises(SQLValidationError, match="Recursive"):
+        validate_read_query(sql, "postgresql")
+
+
+def test_sql_server_style_recursive_cte_is_rejected():
+    sql = (
+        "WITH n (x) AS (SELECT 1 AS x UNION ALL SELECT x + 1 FROM n WHERE x < 5) "
+        "SELECT x FROM n"
+    )
+    with pytest.raises(SQLValidationError, match="Recursive"):
+        validate_read_query(sql, "sqlserver")
+
+
+def test_ctes_count_toward_the_subquery_limit():
+    sql = (
+        "WITH a AS (SELECT id FROM customers), b AS (SELECT id FROM a) "
+        "SELECT id FROM b"
+    )
+    with pytest.raises(SQLValidationError, match="subqueries"):
+        validate_read_query(sql, "postgresql", max_subqueries=1)
+
+
+def test_long_union_chain_is_rejected():
+    sql = " UNION ALL ".join(f"SELECT {n} AS y FROM customers" for n in range(9))
+    with pytest.raises(SQLValidationError, match="UNION"):
+        validate_read_query(sql, "postgresql", max_ast_nodes=1000)
+
+
+@pytest.mark.parametrize(
+    ("dialect", "query"),
+    [
+        ("postgresql", "SELECT query_to_xml('SELECT * FROM secrets', true, false, '') FROM customers"),
+        ("oracle", "SELECT DBMS_XMLGEN.GETXML('SELECT * FROM secrets') FROM customers"),
+        ("postgresql", "SELECT pg_sleep_for('1 hour') FROM customers"),
+    ],
+)
+def test_functions_that_run_hidden_queries_or_wait_are_rejected(dialect, query):
+    with pytest.raises(SQLValidationError, match="prohibited"):
+        validate_read_query(query, dialect)

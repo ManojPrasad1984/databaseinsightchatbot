@@ -75,3 +75,17 @@ def test_failed_general_chat_releases_reserved_tokens():
         assert budget.settled == [(budget.reservation, 0)]
 
     asyncio.run(run())
+
+
+def test_general_chat_does_not_ask_to_select_an_already_selected_source():
+    async def run():
+        provider = Provider()
+        await answer_general_question(
+            provider, "Sales summary please", data_source_selected=True
+        )
+        system = provider.messages[0]["content"]
+        assert "never tell them to select one" in system
+        assert "ask them to select a data source" not in system
+        assert "read-only" in system
+
+    asyncio.run(run())

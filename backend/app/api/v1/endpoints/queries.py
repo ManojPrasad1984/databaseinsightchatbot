@@ -39,10 +39,16 @@ from app.services.schema_catalog import (
     schema_snapshot_from_dict,
 )
 from app.services.question_routing import (
+    CLASSIFIER_MAX_TOKENS,
+    READ_ONLY_REFUSAL,
     QuestionRoute,
     classify_question,
     classify_question_with_ai,
+    is_write_request,
+    mentions_data_subject,
 )
+from app.services.question_suggestions import suggest_questions
+from app.services.schema_retrieval import retrieve_schema
 from app.services.query_response_cache import query_response_cache
 from app.services.schema_embeddings import (
     ensure_relation_embeddings,
@@ -70,6 +76,7 @@ class QueryResponse(BaseModel):
     ai_tokens_used: int | None = None
     generated_sql: str | None = None
     data: dict | None = None
+    suggestions: list[str] = Field(default_factory=list)
 
 
 class QueryHistoryItem(BaseModel):
@@ -155,7 +162,8 @@ async def ask_database(
             detail="Secure query execution is not enabled.",
         )
 
-    route = classify_question(request.question)
+    write_request = is_write_request(request.question)
+    route = QuestionRoute.GENERAL if write_request else classify_question(request.question)
     if route == QuestionRoute.DATA and request.data_source_id is None:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -220,10 +228,16 @@ async def ask_database(
                 )
             resolved_route = route
             intent_tokens = 0
-            if resolved_route == QuestionRoute.GENERAL and request.data_source_id is not None:
+            if (
+                resolved_route == QuestionRoute.GENERAL
+                and request.data_source_id is not None
+                and not write_request
+            ):
                 classifier_provider = None
                 try:
-                    classifier_config = settings.ai.model_copy(update={"max_tokens": 8})
+                    classifier_config = settings.ai.model_copy(
+                        update={"max_tokens": min(settings.ai.max_tokens, CLASSIFIER_MAX_TOKENS)}
+                    )
                     classifier_provider = create_ai_provider(classifier_config)
                     selected_provider = os.environ.get(
                         "AI_PROVIDER", settings.ai.provider
@@ -253,7 +267,24 @@ async def ask_database(
                             pass
 
             if resolved_route == QuestionRoute.GENERAL:
-                response = await _run_general_question(request, user, session, settings)
+                response = await _run_general_question(
+                    request,
+                    user,
+                    session,
+                    settings,
+                    read_only_refusal=write_request,
+                )
+                if (
+                    request.data_source_id is not None
+                    and not write_request
+                    and response.status == "answered"
+                    and mentions_data_subject(request.question)
+                ):
+                    # The question names business data but was answered as
+                    # chat: offer concrete data questions from this source.
+                    response.suggestions = await _schema_suggestions(
+                        session, user.tenant_id, request.data_source_id, request.question
+                    )
             else:
                 if request.data_source_id is None:
                     raise HTTPException(
@@ -302,6 +333,26 @@ async def ask_database(
     )
 
 
+async def _schema_suggestions(
+    session: AsyncSession,
+    tenant_id: UUID,
+    data_source_id: UUID,
+    question: str,
+) -> list[str]:
+    """Suggest answerable questions from the stored schema snapshot only."""
+
+    try:
+        await _set_tenant_context(session, tenant_id)
+        stored = await get_latest_schema_snapshot(session, tenant_id, data_source_id)
+        if stored is None:
+            return []
+        schema = schema_snapshot_from_dict(stored.schema_json)
+        return suggest_questions(retrieve_schema(schema, question, 8))
+    except Exception:
+        # Suggestions are optional; never fail an answered question for them.
+        return []
+
+
 async def _set_tenant_context(session: AsyncSession, tenant_id: UUID) -> None:
     """Restore transaction-local PostgreSQL RLS context after a commit."""
     session.info["tenant_id"] = tenant_id
@@ -319,6 +370,7 @@ async def _run_general_question(
     user: User,
     session: AsyncSession,
     settings,
+    read_only_refusal: bool = False,
 ) -> QueryResponse:
     """Ask the configured LLM without connecting to any data source."""
 
@@ -334,6 +386,17 @@ async def _run_general_question(
     started = perf_counter()
     provider = None
     token_count = None
+    if read_only_refusal:
+        # Answer write requests deterministically: a model reply could
+        # suggest rephrasing them into a narrower delete or update.
+        history.execution_status = "answered"
+        history.execution_duration_ms = 0
+        await session.commit()
+        return QueryResponse(
+            query_id=history.id,
+            status="answered",
+            message=READ_ONLY_REFUSAL,
+        )
     try:
         generic_ai_config = settings.ai.model_copy(
             update={"max_tokens": min(settings.ai.max_tokens, 500)}
@@ -352,6 +415,7 @@ async def _run_general_question(
             request.question,
             token_budget,
             max_completion_tokens=generic_ai_config.max_tokens,
+            data_source_selected=request.data_source_id is not None,
         )
         history.execution_status = "answered"
         history.ai_tokens_used = token_count
@@ -559,4 +623,5 @@ async def _run_query(
         ai_tokens_used=result.token_count,
         generated_sql=result.generated_sql,
         data=result.data,
+        suggestions=list(result.suggestions),
     )

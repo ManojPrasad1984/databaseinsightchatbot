@@ -36,6 +36,48 @@ def _tokens(value: str) -> list[str]:
     return [token for token in expanded if token not in _STOP_WORDS]
 
 
+# Business words that rarely appear verbatim in schema identifiers. Each one
+# adds the identifier terms that usually hold that concept (for example,
+# revenue lives in order header/detail amount columns such as LineTotal).
+_QUESTION_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "revenue": ("sales", "order", "detail", "line", "amount", "due", "subtotal"),
+    "sale": ("order", "detail", "line", "amount", "due", "subtotal"),
+    "sales": ("order", "detail", "line", "amount", "due", "subtotal"),
+    "sold": ("sales", "order", "detail", "quantity", "qty"),
+    "sell": ("sales", "order", "detail", "quantity", "qty"),
+    "selling": ("sales", "order", "detail", "quantity", "qty"),
+    "income": ("sales", "order", "amount", "due", "subtotal"),
+    "spend": ("order", "amount", "due", "subtotal"),
+    "spent": ("order", "amount", "due", "subtotal"),
+    "purchase": ("order", "purchase"),
+    "purchases": ("order", "purchase"),
+    "salesperson": ("sales", "person"),
+    "salespeople": ("sales", "person"),
+    "salespersons": ("sales", "person"),
+    "units": ("quantity", "qty", "order", "detail"),
+    "quantity": ("qty",),
+}
+# Time words: the answer needs a date column on a transactional relation.
+_TIME_WORDS = {
+    "day", "days", "daily", "week", "weeks", "weekly", "month", "months",
+    "monthly", "quarter", "quarters", "quarterly", "year", "years", "yearly",
+    "annual", "annually", "yesterday", "today", "ytd", "mtd",
+}
+_YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
+
+
+def _question_terms(question: str) -> set[str]:
+    words = {word.casefold() for word in _TOKEN.findall(question)}
+    extra: list[str] = []
+    for word in words:
+        extra.extend(_QUESTION_SYNONYMS.get(word, ()))
+    # Only steer toward dated order tables for a business question; a period
+    # alone ("weather for next week") must not match arbitrary tables.
+    if extra and (words & _TIME_WORDS or _YEAR.search(question)):
+        extra.extend(("date", "order"))
+    return set(_tokens(" ".join([question, *extra])))
+
+
 def _relation_terms(relation: RelationMetadata) -> list[str]:
     terms = [relation.name, relation.schema or ""]
     terms.extend(column.name for column in relation.columns)
@@ -95,7 +137,7 @@ def retrieve_schema(
         raise ValueError("Provide either a relation embedding matrix or precomputed scores.")
     if relation_embeddings is not None and len(relation_embeddings) != len(relations):
         raise ValueError("There must be one embedding for each schema relation.")
-    query_terms = set(_tokens(question))
+    query_terms = _question_terms(question)
 
     documents = [_relation_terms(relation) for relation in relations]
     document_frequency = Counter(

@@ -341,3 +341,39 @@ def test_schema_discovery_runs_inside_a_read_only_transaction():
         transaction.rollback.assert_awaited_once()
 
     asyncio.run(run())
+
+
+def test_binary_result_values_are_replaced_with_a_json_safe_label():
+    async def run():
+        engine = MagicMock()
+        engine.dialect.name = "postgresql"
+        connection = AsyncMock()
+        connection.dialect.name = "postgresql"
+        connection.begin.return_value = AsyncMock()
+        connection_context = MagicMock()
+        connection_context.__aenter__ = AsyncMock(return_value=connection)
+        connection_context.__aexit__ = AsyncMock(return_value=None)
+        engine.connect.return_value = connection_context
+
+        result = MagicMock()
+        result.keys.return_value = ["name", "photo", "stamp"]
+        result.mappings.return_value.fetchmany.side_effect = [
+            [{"name": "Bike", "photo": b"\x89PNG\x00\xff" * 500, "stamp": memoryview(b"\x00" * 8)}],
+            [],
+        ]
+        connection.execute.side_effect = [MagicMock(), result]
+
+        rows = await execute_read_query(
+            engine,
+            "postgresql",
+            "SELECT name, photo, stamp FROM products",
+            max_rows=5,
+            allowed_relations=(("products", None),),
+        )
+
+        assert rows["rows"] == [
+            {"name": "Bike", "photo": "[binary data, 3,000 bytes]", "stamp": "[binary data, 8 bytes]"}
+        ]
+        json.dumps(rows)
+
+    asyncio.run(run())

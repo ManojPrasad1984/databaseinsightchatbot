@@ -13,6 +13,7 @@ def test_create_engine_uses_container_database_overrides(monkeypatch):
         captured["kwargs"] = kwargs
         return object()
 
+    monkeypatch.delenv("DB_PASSWORD_ENV", raising=False)
     monkeypatch.setenv("POSTGRES_PASSWORD", "test-secret")
     monkeypatch.setenv("DB_HOST", "postgres")
     monkeypatch.setenv("DB_PORT", "5544")
