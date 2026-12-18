@@ -9,6 +9,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.infrastructure.database.engine import get_database_engine
 from app.infrastructure.database.tenant_rate_limit import acquire_tenant_query_slot
+from app.infrastructure.database.tenant_ai_budget import (
+    TenantAITokenBudget,
+    TenantAITokenBudgetExceeded,
+)
 from app.providers.schema_discovery import ColumnMetadata, RelationMetadata, SchemaSnapshot
 from app.services.schema_embeddings import (
     ensure_relation_embeddings,
@@ -56,6 +60,7 @@ async def _verify_row_security(engine):
             "data_source_schema_snapshots",
             "schema_embeddings",
             "tenant_query_rate_windows",
+            "tenant_ai_token_usage",
             "conversations",
             "messages",
             "query_history",
@@ -68,7 +73,7 @@ async def _verify_row_security(engine):
                     "FROM pg_class AS cls JOIN pg_namespace AS ns ON ns.oid = cls.relnamespace "
                     "WHERE ns.nspname = current_schema() AND cls.relname IN "
                     "('tenants', 'users', 'data_sources', 'data_source_schema_snapshots', "
-                    "'schema_embeddings', 'tenant_query_rate_windows', 'conversations', "
+                    "'schema_embeddings', 'tenant_query_rate_windows', 'tenant_ai_token_usage', 'conversations', "
                     "'messages', 'query_history', 'audit_logs')"
                 )
             )
@@ -126,6 +131,14 @@ async def _verify_row_security(engine):
                             "VALUES (:tenant, :now, 1)"
                         ),
                         {"tenant": tenant_id, "now": now},
+                    )
+                    await connection.execute(
+                        text(
+                            "INSERT INTO tenant_ai_token_usage "
+                            "(tenant_id, usage_date, reserved_tokens, used_tokens) "
+                            "VALUES (:tenant, CAST(timezone('UTC', now()) AS date), 10, 5)"
+                        ),
+                        {"tenant": tenant_id},
                     )
 
                 await connection.execute(
@@ -192,6 +205,38 @@ async def _verify_row_security(engine):
                     )
                 ).scalars().all()
                 assert visible_rate_windows == [tenant_a]
+                visible_ai_usage = (
+                    await connection.execute(
+                        text("SELECT tenant_id FROM tenant_ai_token_usage")
+                    )
+                ).scalars().all()
+                assert visible_ai_usage == [tenant_a]
+                session_factory = lambda: AsyncSession(
+                    bind=connection,
+                    join_transaction_mode="create_savepoint",
+                )
+                ai_budget = TenantAITokenBudget(tenant_a, 70, session_factory)
+                reservation = await ai_budget.reserve(
+                    [{"role": "user", "content": "count rows"}],
+                    max_completion_tokens=10,
+                )
+                await ai_budget.settle(reservation, actual_tokens=40)
+                updated_usage = (
+                    await connection.execute(
+                        text(
+                            "SELECT reserved_tokens, used_tokens FROM tenant_ai_token_usage "
+                            "WHERE tenant_id = :tenant"
+                        ),
+                        {"tenant": tenant_a},
+                    )
+                ).one()
+                assert updated_usage.reserved_tokens == 10
+                assert updated_usage.used_tokens == 45
+                with pytest.raises(TenantAITokenBudgetExceeded):
+                    await ai_budget.reserve(
+                        [{"role": "user", "content": "x"}],
+                        max_completion_tokens=10,
+                    )
                 async with AsyncSession(
                     bind=connection,
                     join_transaction_mode="create_savepoint",

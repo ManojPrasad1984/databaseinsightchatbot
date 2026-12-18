@@ -1,11 +1,12 @@
 
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
@@ -304,6 +305,7 @@ class QueryHistory(TimestampMixin, Base):
     )
     execution_duration_ms: Mapped[int | None] = mapped_column(Integer)
     rows_returned: Mapped[int | None] = mapped_column(Integer)
+    ai_tokens_used: Mapped[int | None] = mapped_column(Integer)
     error_code: Mapped[str | None] = mapped_column(String(100))
 
     __table_args__ = (
@@ -333,6 +335,10 @@ class QueryHistory(TimestampMixin, Base):
             "rows_returned IS NULL OR rows_returned >= 0",
             name="ck_query_history_rows",
         ),
+        CheckConstraint(
+            "ai_tokens_used IS NULL OR ai_tokens_used >= 0",
+            name="ck_query_history_ai_tokens",
+        ),
         Index("ix_query_history_tenant_created", "tenant_id", "created_at"),
         Index("ix_query_history_tenant_user_created", "tenant_id", "user_id", "created_at"),
         Index("ix_query_history_tenant_status", "tenant_id", "execution_status"),
@@ -351,6 +357,23 @@ class TenantQueryRateWindow(Base):
 
     __table_args__ = (
         CheckConstraint("request_count >= 1", name="ck_tenant_query_rate_count"),
+    )
+
+
+class TenantAITokenUsage(Base):
+    __tablename__ = "tenant_ai_token_usage"
+
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"),
+        primary_key=True,
+    )
+    usage_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    reserved_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    used_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    __table_args__ = (
+        CheckConstraint("reserved_tokens >= 0", name="ck_tenant_ai_reserved_tokens"),
+        CheckConstraint("used_tokens >= 0", name="ck_tenant_ai_used_tokens"),
     )
 
 

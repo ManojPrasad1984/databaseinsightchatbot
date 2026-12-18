@@ -68,6 +68,16 @@ button.nav-item { width:100%; border:0; background:transparent; text-align:left;
 .breadcrumbs strong { color:#4e5b64; font-weight:600; }
 .crumb-slash { color:#c2c8cc; }
 .topbar-right { display:flex; align-items:center; gap:15px; }
+.environment-chip { display:flex; align-items:center; gap:7px; padding:6px 10px; border:1px solid #e8edef; border-radius:20px; color:#64727b; background:#fff; font-size:10px; font-weight:650; }
+.environment-chip>span { width:7px; height:7px; border-radius:50%; background:#7c8c93; }
+.environment-chip.local { color:#526b76; background:#f7fafb; }
+.environment-chip.local>span { background:#64899b; }
+.environment-chip.staging { color:#765b16; border-color:#f0e3b8; background:#fffaf0; }
+.environment-chip.staging>span { background:#c49125; }
+.environment-chip.uat { color:#644b8a; border-color:#e4d9f3; background:#faf7ff; }
+.environment-chip.uat>span { background:#8c69bf; }
+.environment-chip.production { color:#176b58; border-color:#cce8dc; background:#f4fbf7; }
+.environment-chip.production>span { background:#258c69; }
 .auth-chip { display:flex; align-items:center; gap:8px; border:1px solid #e8edef; padding:6px 10px; color:#76827e; border-radius:20px; background:#fff; font-size:10px; }
 .auth-chip.entra .auth-dot { background:#6366c9; box-shadow:0 0 0 3px #eeeffb; }
 .account-button,.sign-in-button { display:flex; align-items:center; gap:8px; border:0; background:transparent; color:#62717b; font-size:11px; }
@@ -111,13 +121,18 @@ button.nav-item { width:100%; border:0; background:transparent; text-align:left;
 .welcome-card,.loading-card { display:flex; align-items:center; gap:13px; margin-top:27px; padding:16px 17px; border:1px solid #e6ecee; border-radius:10px; background:#fff; }
 .welcome-icon,.loading-orbit { display:grid; place-items:center; width:37px; height:37px; flex:none; border-radius:10px; color:#20877f; background:#e9f5f3; }
 .welcome-card h2 { margin:0 0 3px; color:#364751; font-size:12px; font-weight:650; }
+.welcome-step { display:block; margin-bottom:4px; color:#22877f; font-size:8px; font-weight:750; letter-spacing:.8px; }
+.welcome-action { display:flex; align-items:center; gap:6px; flex:none; margin-left:auto; padding:8px 10px; border:1px solid #d4e9e5; border-radius:7px; color:#167b72; background:#f5fbfa; font-size:10px; font-weight:650; }
+.welcome-action:hover { border-color:#a9d4ce; background:#eaf7f4; }
 .welcome-card p,.loading-card p { margin:0; color:#859199; font-size:10px; line-height:1.5; }
 .loading-card { margin-top:20px; border-color:#dcebea; }
 .loading-card strong { display:block; color:#43555e; font-size:11px; font-weight:650; }
 .loading-card p { margin-top:3px; }
 .loading-spinner { margin-left:auto; color:#18877f; }
 .loading-orbit { color:#228d85; animation:pulse 1.6s ease-in-out infinite; }
-.quiet-empty { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; min-height:215px; color:#a1abb1; font-size:10px; }
+.quiet-empty { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; min-height:215px; color:#a1abb1; font-size:10px; text-align:center; }
+.quiet-empty strong { color:#72818a; font-size:11px; font-weight:650; }
+.quiet-empty>span:last-child { max-width:340px; line-height:1.5; }
 .empty-graphic { position:relative; display:grid; place-items:center; width:42px; height:42px; border:1px solid #e6ecee; border-radius:13px; color:#87a5a2; background:#fff; box-shadow:0 4px 10px #26394508; }
 .empty-graphic span { position:absolute; right:-3px; bottom:-2px; width:11px; height:11px; border:2px solid #f7f9fa; border-radius:50%; background:#abd5d1; }
 .result-card { margin-top:21px; overflow:hidden; border:1px solid #e2e9eb; border-radius:11px; background:#fff; box-shadow:0 6px 22px #24374408; }

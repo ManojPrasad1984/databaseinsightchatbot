@@ -5,8 +5,12 @@ import './index.css'
 
 const root = createRoot(document.getElementById('root')!)
 const mode = import.meta.env.VITE_AUTH_MODE ?? 'development'
+const appEnvironment = import.meta.env.VITE_APP_ENV ?? 'local'
+const deployedEnvironment = ['staging', 'uat', 'production'].includes(appEnvironment)
 
-if (mode === 'development') {
+if (deployedEnvironment && mode !== 'entra') {
+  root.render(<StrictMode><ConfigurationError message={`The ${appEnvironment.toUpperCase()} profile requires Microsoft Entra sign-in. Set VITE_AUTH_MODE=entra and configure the registered application values.`} /></StrictMode>)
+} else if (mode === 'development') {
   root.render(<StrictMode><DevelopmentApp /></StrictMode>)
 } else if (mode === 'entra') {
   const clientId = import.meta.env.VITE_ENTRA_CLIENT_ID

@@ -28,6 +28,7 @@ jobs:
       WEB_CONTAINER_APP: ${{ vars.WEB_CONTAINER_APP }}
       MIGRATION_JOB: ${{ vars.MIGRATION_JOB }}
       VITE_ENTRA_CLIENT_ID: ${{ vars.VITE_ENTRA_CLIENT_ID }}
+      VITE_ENTRA_DIRECTORY_TENANT_ID: ${{ vars.ENTRA_DIRECTORY_TENANT_ID }}
       VITE_ENTRA_API_SCOPE: ${{ vars.VITE_ENTRA_API_SCOPE }}
       DATA_SOURCE_ALLOWED_ENDPOINTS: ${{ vars.DATA_SOURCE_ALLOWED_ENDPOINTS }}
     steps:
@@ -37,7 +38,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for name in AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID ACR_NAME RESOURCE_GROUP API_CONTAINER_APP WEB_CONTAINER_APP MIGRATION_JOB VITE_ENTRA_CLIENT_ID VITE_ENTRA_API_SCOPE DATA_SOURCE_ALLOWED_ENDPOINTS; do
+          for name in AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID ACR_NAME RESOURCE_GROUP API_CONTAINER_APP WEB_CONTAINER_APP MIGRATION_JOB VITE_ENTRA_CLIENT_ID VITE_ENTRA_DIRECTORY_TENANT_ID VITE_ENTRA_API_SCOPE DATA_SOURCE_ALLOWED_ENDPOINTS; do
             if [[ -z "${!name}" ]]; then
               echo "Required production environment variable is missing: $name" >&2
               exit 1
@@ -69,6 +70,9 @@ jobs:
             --file infrastructure/docker/backend.Dockerfile --tag "$api_image" .
           docker buildx build --platform linux/amd64 --push \
             --file infrastructure/docker/frontend.Dockerfile \
+            --build-arg "VITE_APP_ENV=production" \
+            --build-arg "VITE_AUTH_MODE=entra" \
+            --build-arg "VITE_ENTRA_DIRECTORY_TENANT_ID=$VITE_ENTRA_DIRECTORY_TENANT_ID" \
             --build-arg "VITE_ENTRA_CLIENT_ID=$VITE_ENTRA_CLIENT_ID" \
             --build-arg "VITE_ENTRA_API_SCOPE=$VITE_ENTRA_API_SCOPE" \
             --tag "$web_image" .
@@ -124,7 +128,7 @@ jobs:
             --name "$API_CONTAINER_APP" \
             --resource-group "$RESOURCE_GROUP" \
             --image "$API_IMAGE" \
-            --set-env-vars "DATA_SOURCE_ALLOWED_ENDPOINTS=$DATA_SOURCE_ALLOWED_ENDPOINTS" \
+            --set-env-vars "APP_ENV=production" "DATA_SOURCE_ALLOWED_ENDPOINTS=$DATA_SOURCE_ALLOWED_ENDPOINTS" \
             --output none
           az containerapp update \
             --name "$WEB_CONTAINER_APP" \

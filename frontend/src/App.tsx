@@ -11,6 +11,10 @@ import './App.css'
 const QueryChart = lazy(() => import('./QueryChart'))
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? '/api/v1'
+const APP_ENVIRONMENT = import.meta.env.VITE_APP_ENV ?? 'local'
+const ENVIRONMENT_LABELS: Record<string, string> = {
+  local: 'Local', demo: 'Demo', staging: 'Stage', uat: 'UAT', production: 'Production',
+}
 
 type DataSource = { id: string; name: string; database_type: string; is_active: boolean }
 type SchemaColumn = { name: string; data_type: string; nullable: boolean }
@@ -22,13 +26,15 @@ type QueryHistoryItem = {
   data_source_id: string | null
   question: string | null
   status: string
+  ai_tokens_used?: number | null
   created_at: string
 }
 type QueryResponse = {
   query_id: string
   schema_snapshot_id: string | null
-  status: 'completed' | 'clarification' | 'rejected' | 'error'
+  status: 'completed' | 'clarification' | 'rejected' | 'error' | 'budget_exceeded'
   message: string
+  ai_tokens_used: number | null
   generated_sql: string | null
   data: QueryData | null
 }
@@ -353,7 +359,7 @@ export function App({ auth }: { auth: AuthSession }) {
         <section className="source-section">
           <div className="section-heading">
             <span>DATA SOURCES</span>
-            <div className="source-tools"><button type="button" aria-label="Refresh data sources" onClick={() => { setError(''); setRefreshCounter((count) => count + 1) }}><RefreshCw size={13} /></button>{canManageSources && <button type="button" aria-label="Add data source" onClick={openSourceForm}><Plus size={14} /></button>}</div>
+            <div className="source-tools"><button type="button" aria-label="Refresh data sources" onClick={() => { setError(''); setRefreshCounter((count) => count + 1) }}><RefreshCw size={13} /></button>{canManageSources && <button type="button" aria-label="Open data source setup" onClick={openSourceForm}><Plus size={14} /></button>}</div>
           </div>
           <label className="source-select-wrap" htmlFor="source-select">
             <Database size={16} />
@@ -370,7 +376,7 @@ export function App({ auth }: { auth: AuthSession }) {
 
         <section className="history-section">
           <div className="section-heading"><span>RECENT QUESTIONS</span><span className="count-pill">{queryHistory.length}</span></div>
-          {queryHistory.length ? <div className="history-list">{queryHistory.map((item) => <button className="history-item" key={item.query_id} type="button" title={item.question ?? 'Earlier query'} onClick={() => { if (item.data_source_id && activeSources.some((source) => source.id === item.data_source_id)) setSelectedSource(item.data_source_id); setQuestion(item.question ?? '') }}><span>{item.question || 'Earlier query'}</span><small>{item.status} · {new Date(item.created_at).toLocaleDateString()}</small></button>)}</div> : <div className="schema-placeholder">Your recent questions will appear here.</div>}
+          {queryHistory.length ? <div className="history-list">{queryHistory.map((item) => <button className="history-item" key={item.query_id} type="button" title={item.question ?? 'Earlier query'} onClick={() => { if (item.data_source_id && activeSources.some((source) => source.id === item.data_source_id)) setSelectedSource(item.data_source_id); setQuestion(item.question ?? '') }}><span>{item.question || 'Earlier query'}</span><small>{item.status}{item.ai_tokens_used ? ` · ${item.ai_tokens_used.toLocaleString()} tokens` : ''} · {new Date(item.created_at).toLocaleDateString()}</small></button>)}</div> : <div className="schema-placeholder">Your recent questions will appear here.</div>}
         </section>
 
         <section className="schema-section">
@@ -400,6 +406,7 @@ export function App({ auth }: { auth: AuthSession }) {
           <div className="breadcrumbs"><span>Workspace</span><span className="crumb-slash">/</span><strong>Ask your data</strong></div>
           <div className="topbar-right">
             {canManageSources && <button type="button" className="mobile-add-source" onClick={openSourceForm}><Plus size={14} /><span>Add source</span></button>}
+            <span className={`environment-chip ${APP_ENVIRONMENT}`} title={`Application profile: ${APP_ENVIRONMENT}`}><span />{ENVIRONMENT_LABELS[APP_ENVIRONMENT] ?? APP_ENVIRONMENT}</span>
             <span className={`auth-chip ${auth.mode}`}><span className="auth-dot" />{auth.mode === 'development' ? 'Local development' : 'Microsoft Entra'}</span>
             {auth.mode === 'entra' && (auth.identity ? (
               <button type="button" className="account-button" onClick={() => void auth.signOut?.()} title="Sign out"><span className="avatar">{auth.identity.slice(0, 1).toUpperCase()}</span><span className="account-name">{auth.identity}</span><LogOut size={15} /></button>
@@ -426,14 +433,14 @@ export function App({ auth }: { auth: AuthSession }) {
 
           {error && <div className="error-banner" role="alert"><CircleHelp size={17} /><span>{error}</span><button type="button" onClick={() => setError('')} aria-label="Dismiss error">×</button></div>}
 
-          {!identity && auth.mode === 'development' && <section className="welcome-card"><div className="welcome-icon"><LockKeyhole size={20} /></div><div><h2>Connect your local user</h2><p>Enter the UUID of an active local user in the left panel. The API checks the user and tenant before showing any data.</p></div></section>}
-          {identity && !selectedSource && !sourceBusy && sources.length === 0 && <section className="welcome-card"><div className="welcome-icon"><Database size={20} /></div><div><h2>No data sources yet</h2><p>An administrator needs to configure an active, read-only data source for this tenant.</p></div></section>}
+          {!identity && auth.mode === 'development' && <section className="welcome-card"><div className="welcome-icon"><LockKeyhole size={20} /></div><div><span className="welcome-step">STEP 1</span><h2>Connect your local user</h2><p>Enter the UUID of an active local user in the left panel. The API checks the user and tenant before showing any data.</p></div></section>}
+          {identity && !selectedSource && !sourceBusy && sources.length === 0 && <section className="welcome-card"><div className="welcome-icon"><Database size={20} /></div><div><span className="welcome-step">NEXT STEP</span><h2>No data sources yet</h2><p>{canManageSources ? 'Add a read-only database connection to begin exploring your data.' : 'Ask your tenant administrator to add a read-only database connection.'}</p></div>{canManageSources && <button type="button" className="welcome-action" onClick={openSourceForm}><Plus size={15} /> Add data source</button>}</section>}
 
           {busy && <section className="loading-card" aria-live="polite"><div className="loading-orbit"><Sparkles size={19} /></div><div><strong>Working through your question</strong><p>Reviewing schema, validating SQL, and reading a bounded result.</p></div><LoaderCircle size={17} className="spin loading-spinner" /></section>}
 
           {response && !busy && (
             <section className="result-card">
-              <div className="result-header"><div className="result-title-wrap"><span className={`result-status ${response.status}`}><span /></span><div><div className="result-heading">{response.status === 'completed' ? 'Query complete' : response.status === 'clarification' ? 'More context needed' : response.status === 'rejected' ? 'Query blocked' : 'Query unavailable'}</div><div className="result-subtitle">{recentQuestion}</div></div></div>{response.data && <div className="export-actions"><button type="button" className="export-button" onClick={exportPdfReport}><FileDown size={15} /> Export PDF report</button><button type="button" className="export-button secondary" onClick={() => downloadCsv(response.data!)}><Download size={15} /> CSV</button></div>}</div>
+              <div className="result-header"><div className="result-title-wrap"><span className={`result-status ${response.status}`}><span /></span><div><div className="result-heading">{response.status === 'completed' ? 'Query complete' : response.status === 'clarification' ? 'More context needed' : response.status === 'rejected' ? 'Query blocked' : response.status === 'budget_exceeded' ? 'Daily AI token limit reached' : 'Query unavailable'}</div><div className="result-subtitle">{recentQuestion}{response.ai_tokens_used ? ` · ${response.ai_tokens_used.toLocaleString()} AI tokens` : ''}</div></div></div>{response.data && <div className="export-actions"><button type="button" className="export-button" onClick={exportPdfReport}><FileDown size={15} /> Export PDF report</button><button type="button" className="export-button secondary" onClick={() => downloadCsv(response.data!)}><Download size={15} /> CSV</button></div>}</div>
               <div className={`result-message ${response.status}`}>{response.message}</div>
               {response.generated_sql && <div className="sql-panel"><button type="button" className="sql-heading" onClick={() => setShowSql((visible) => !visible)}><span><FileCode2 size={15} /> GENERATED SQL</span><ChevronDown size={15} className={showSql ? '' : 'rotated'} /></button>{showSql && <pre><code>{response.generated_sql}</code></pre>}</div>}
               {response.data && <>
@@ -444,7 +451,7 @@ export function App({ auth }: { auth: AuthSession }) {
             </section>
           )}
 
-          {identity && !response && !busy && <div className="quiet-empty"><div className="empty-graphic"><Search size={19} /><span /></div><span>{selectedSource ? 'Your results will appear here' : 'Select a data source to get started'}</span></div>}
+          {identity && !response && !busy && <div className="quiet-empty"><div className="empty-graphic"><Search size={19} /><span /></div><strong>{selectedSource ? 'Your results will appear here' : 'Select a data source to get started'}</strong><span>{selectedSource ? 'Ask a question in plain language, or choose an example above.' : 'Your schema and recent questions will appear after you connect a source.'}</span></div>}
           <footer className="page-footer"><span><ShieldCheck size={13} /> Read queries are validated and row-limited</span><span>Database Insight AI <span className="footer-dot">·</span> Local-first</span></footer>
         </div>
       </main>

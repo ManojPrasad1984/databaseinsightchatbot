@@ -34,6 +34,8 @@ def _require_safe_endpoint(endpoint: str, allow_local_http: bool = True) -> str:
 class MockAIProvider:
     """Deterministic zero-cost provider for local development and tests."""
 
+    last_token_count: int | None = 0
+
     async def complete(self, messages: Sequence[dict[str, str]]) -> str:
         del messages
         return "SELECT 1"
@@ -53,6 +55,7 @@ class OllamaProvider:
         client: httpx.AsyncClient | None = None,
     ) -> None:
         self.model = model
+        self.last_token_count: int | None = None
         self.endpoint = _require_safe_endpoint(endpoint)
         self.temperature = temperature
         self.max_tokens = max_tokens
@@ -60,6 +63,7 @@ class OllamaProvider:
         self._owns_client = client is None
 
     async def complete(self, messages: Sequence[dict[str, str]]) -> str:
+        self.last_token_count = None
         try:
             response = await self.client.post(
                 f"{self.endpoint}/api/chat",
@@ -74,7 +78,21 @@ class OllamaProvider:
                 },
             )
             response.raise_for_status()
-            content = response.json()["message"]["content"]
+            payload = response.json()
+            if not isinstance(payload, dict):
+                raise TypeError("Invalid Ollama response.")
+            content = payload["message"]["content"]
+            prompt_tokens = payload.get("prompt_eval_count")
+            completion_tokens = payload.get("eval_count")
+            if (
+                isinstance(prompt_tokens, int)
+                and not isinstance(prompt_tokens, bool)
+                and prompt_tokens >= 0
+                and isinstance(completion_tokens, int)
+                and not isinstance(completion_tokens, bool)
+                and completion_tokens >= 0
+            ):
+                self.last_token_count = prompt_tokens + completion_tokens
         except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
             raise AIProviderError("Local Ollama request failed.") from exc
         if not isinstance(content, str) or not content.strip():
@@ -100,6 +118,7 @@ class OpenAIChatProvider:
         client: httpx.AsyncClient | None = None,
     ) -> None:
         self.model = model
+        self.last_token_count: int | None = None
         self.endpoint = _require_safe_endpoint(endpoint, allow_local_http=not azure)
         self.api_key = api_key
         self.temperature = temperature
@@ -125,6 +144,7 @@ class OpenAIChatProvider:
         return url, {**headers, "Content-Type": "application/json"}
 
     async def complete(self, messages: Sequence[dict[str, str]]) -> str:
+        self.last_token_count = None
         url, headers = self._request()
         payload: dict[str, Any] = {
             "model": self.model,
@@ -137,7 +157,22 @@ class OpenAIChatProvider:
         try:
             response = await self.client.post(url, headers=headers, json=payload)
             response.raise_for_status()
-            content = response.json()["choices"][0]["message"]["content"]
+            body = response.json()
+            if not isinstance(body, dict):
+                raise TypeError("Invalid chat response.")
+            content = body["choices"][0]["message"]["content"]
+            usage = body.get("usage", {})
+            prompt_tokens = usage.get("prompt_tokens") if isinstance(usage, dict) else None
+            completion_tokens = usage.get("completion_tokens") if isinstance(usage, dict) else None
+            if (
+                isinstance(prompt_tokens, int)
+                and not isinstance(prompt_tokens, bool)
+                and prompt_tokens >= 0
+                and isinstance(completion_tokens, int)
+                and not isinstance(completion_tokens, bool)
+                and completion_tokens >= 0
+            ):
+                self.last_token_count = prompt_tokens + completion_tokens
         except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
             provider = "Azure OpenAI" if self.azure else "OpenAI"
             raise AIProviderError(f"{provider} request failed.") from exc

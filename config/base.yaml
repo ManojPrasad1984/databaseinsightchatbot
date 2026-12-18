@@ -60,4 +60,5 @@ security:
 limits:
   max_query_rows: 1000
   max_concurrent_queries: 5
+  max_ai_tokens_per_tenant_per_day: 100000
   max_report_size_mb: 20

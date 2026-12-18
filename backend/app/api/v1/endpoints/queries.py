@@ -1,6 +1,7 @@
 """Tenant-scoped natural-language query endpoint."""
 
 import asyncio
+import os
 from datetime import datetime
 from time import perf_counter
 from uuid import UUID
@@ -16,6 +17,8 @@ from app.api.dependencies import get_db_session
 from app.core.settings import get_settings
 from app.infrastructure.database.concurrency import acquire_global_query_slot
 from app.infrastructure.database.tenant_rate_limit import acquire_tenant_query_slot
+from app.infrastructure.database.session import get_session_factory
+from app.infrastructure.database.tenant_ai_budget import TenantAITokenBudget
 from app.infrastructure.database.models import DataSource, QueryHistory, User
 from app.providers.ai import create_ai_provider
 from app.providers.embeddings import EmbeddingProviderError, create_embedding_provider
@@ -49,6 +52,7 @@ class QueryResponse(BaseModel):
     schema_snapshot_id: UUID | None = None
     status: str
     message: str
+    ai_tokens_used: int | None = None
     generated_sql: str | None = None
     data: dict | None = None
 
@@ -63,6 +67,7 @@ class QueryHistoryItem(BaseModel):
     status: str
     execution_duration_ms: int | None
     rows_returned: int | None
+    ai_tokens_used: int | None
     error_code: str | None
     created_at: datetime
 
@@ -109,6 +114,7 @@ async def list_query_history(
                 status=item.execution_status,
                 execution_duration_ms=item.execution_duration_ms,
                 rows_returned=item.rows_returned,
+                ai_tokens_used=item.ai_tokens_used,
                 error_code=item.error_code,
                 created_at=item.created_at,
             )
@@ -241,6 +247,14 @@ async def _run_query(
             schema,
         )
         ai_provider = create_ai_provider(settings.ai)
+        token_budget = None
+        selected_ai_provider = os.environ.get("AI_PROVIDER", settings.ai.provider).strip().lower()
+        if selected_ai_provider in {"azure_openai", "openai"}:
+            token_budget = TenantAITokenBudget(
+                user.tenant_id,
+                settings.limits.max_ai_tokens_per_tenant_per_day,
+                get_session_factory(),
+            )
         try:
             embedding_provider = create_embedding_provider(settings.search)
         except ValueError:
@@ -282,6 +296,8 @@ async def _run_query(
             embedding_provider=None,
             max_result_bytes=settings.limits.max_report_size_mb * 1024 * 1024,
             semantic_scores=semantic_scores,
+            token_budget=token_budget,
+            max_completion_tokens=settings.ai.max_tokens,
         )
         result = await agent.run(request.question, schema)
     except Exception:
@@ -310,12 +326,15 @@ async def _run_query(
     history.generated_sql = result.generated_sql
     history.execution_duration_ms = max(0, int((perf_counter() - started) * 1000))
     history.rows_returned = result.data.get("row_count") if result.data else None
+    history.ai_tokens_used = result.token_count
     if result.status == "rejected":
         history.error_code = "sql_validation_rejected"
     elif result.status == "clarification":
         history.error_code = "schema_clarification_needed"
     elif result.status == "error":
         history.error_code = "query_service_unavailable"
+    elif result.status == "budget_exceeded":
+        history.error_code = "tenant_ai_token_budget_exceeded"
     await session.commit()
 
     return QueryResponse(
@@ -323,6 +342,7 @@ async def _run_query(
         schema_snapshot_id=schema_snapshot_id,
         status=result.status,
         message=result.message,
+        ai_tokens_used=result.token_count,
         generated_sql=result.generated_sql,
         data=result.data,
     )

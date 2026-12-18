@@ -4,6 +4,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_db_session
+from app.core.config_validator import DEPLOYED_ENVIRONMENTS
 from app.core.runtime_validation import validate_runtime_configuration
 from app.core.settings import get_settings
 
@@ -25,7 +26,7 @@ async def readiness_check(
     settings = get_settings()
 
     try:
-        if settings.environment in {"demo", "production"}:
+        if settings.environment in DEPLOYED_ENVIRONMENTS:
             try:
                 await validate_runtime_configuration(settings)
             except RuntimeError as exc:
@@ -37,7 +38,7 @@ async def readiness_check(
         result = await session.execute(text("SELECT 1"))
         result.scalar_one()
 
-        if settings.environment in {"demo", "production"}:
+        if settings.environment in DEPLOYED_ENVIRONMENTS:
             role_result = await session.execute(
                 text(
                     "SELECT rolsuper OR rolbypassrls "

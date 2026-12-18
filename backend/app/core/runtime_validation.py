@@ -4,6 +4,7 @@ import os
 from collections.abc import Mapping
 
 from app.core.config import ApplicationConfig
+from app.core.config_validator import DEPLOYED_ENVIRONMENTS
 from app.providers.ai import create_ai_provider
 
 
@@ -12,12 +13,12 @@ async def validate_runtime_configuration(
     environ: Mapping[str, str] | None = None,
 ) -> None:
     """Reject incomplete production security and provider settings at startup."""
-    if settings.environment not in {"demo", "production"}:
+    if settings.environment not in DEPLOYED_ENVIRONMENTS:
         return
 
     environment = os.environ if environ is None else environ
     if settings.database.ssl_mode not in {"require", "verify-full"}:
-        raise RuntimeError("Platform database TLS must be required in demo and production.")
+        raise RuntimeError("Platform database TLS must be required in deployed environments.")
     if not settings.security.allowed_source_endpoints:
         raise RuntimeError("Approved source database endpoints must be configured.")
     if not environment.get(settings.identity.tenant_id_env) or not environment.get(

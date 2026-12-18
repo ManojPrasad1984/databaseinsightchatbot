@@ -96,6 +96,7 @@ def test_query_endpoint_runs_and_persists_a_tenant_scoped_query():
                         "truncated": False,
                     },
                     schema_relations=("customers",),
+                    token_count=48,
                 )
 
         async def current_user_override():
@@ -141,6 +142,7 @@ def test_query_endpoint_runs_and_persists_a_tenant_scoped_query():
         assert payload["status"] == "completed"
         assert payload["schema_snapshot_id"] == str(snapshot_id)
         assert payload["data"]["rows"] == [{"count": 12}]
+        assert payload["ai_tokens_used"] == 48
         assert len(session.records) == 1
         history = session.records[0]
         assert history.tenant_id == tenant_id
@@ -148,6 +150,7 @@ def test_query_endpoint_runs_and_persists_a_tenant_scoped_query():
         assert history.data_source_id == source_id
         assert history.question == "Count active customers"
         assert history.generated_sql == "SELECT COUNT(*) FROM customers"
+        assert history.ai_tokens_used == 48
         assert "data_sources.tenant_id" in str(session.statements[0])
         assert "pg_try_advisory_xact_lock" in str(session.lock_statement[0])
         engine.dispose.assert_awaited_once()

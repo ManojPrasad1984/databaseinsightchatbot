@@ -1,0 +1,11 @@
+extends: production
+
+app:
+  debug: false
+
+limits:
+  max_query_rows: 3000
+  max_concurrent_queries: 6
+  max_queries_per_tenant_per_minute: 20
+  max_ai_tokens_per_tenant_per_day: 75000
+  max_report_size_mb: 30

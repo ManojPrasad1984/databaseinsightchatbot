@@ -1,9 +1,14 @@
 import asyncio
+from datetime import date
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from app.agents.query_agent import SchemaQueryAgent
 from app.providers.ai import AIProviderError
 from app.providers.embeddings import EmbeddingProviderError
+from app.infrastructure.database.tenant_ai_budget import (
+    TenantAITokenBudgetExceeded,
+    TokenReservation,
+)
 from app.providers.schema_discovery import (
     ColumnMetadata,
     RelationMetadata,
@@ -15,6 +20,7 @@ class FixedProvider:
     def __init__(self, response: str | Exception):
         self.response = response
         self.messages = None
+        self.last_token_count = None
 
     async def complete(self, messages):
         self.messages = messages
@@ -40,6 +46,25 @@ class FixedEmbeddings:
 
     async def aclose(self):
         return None
+
+
+class FixedTokenBudget:
+    def __init__(self, reject=False):
+        self.reject = reject
+        self.reservation = TokenReservation(date(2026, 12, 18), 321)
+        self.messages = None
+        self.max_completion_tokens = None
+        self.settled = []
+
+    async def reserve(self, messages, max_completion_tokens):
+        self.messages = messages
+        self.max_completion_tokens = max_completion_tokens
+        if self.reject:
+            raise TenantAITokenBudgetExceeded
+        return self.reservation
+
+    async def settle(self, reservation, actual_tokens):
+        self.settled.append((reservation, actual_tokens))
 
 
 def schema_snapshot():
@@ -143,6 +168,52 @@ def test_agent_fails_closed_if_generation_provider_is_unavailable():
         assert result.status == "error"
         assert "hidden details" not in result.message
         execution.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def test_agent_reserves_and_settles_tokens_for_cloud_generation():
+    async def run():
+        provider = FixedProvider("SELECT id FROM customers")
+        token_budget = FixedTokenBudget()
+        agent = SchemaQueryAgent(
+            provider,
+            MagicMock(),
+            "postgresql",
+            token_budget=token_budget,
+            max_completion_tokens=150,
+        )
+        with patch(
+            "app.agents.query_agent.execute_read_query",
+            new=AsyncMock(return_value={"columns": ["id"], "rows": [], "row_count": 0, "truncated": False}),
+        ):
+            result = await agent.run("List customer ids", schema_snapshot())
+
+        assert result.status == "completed"
+        assert result.token_count == token_budget.reservation.tokens
+        assert token_budget.max_completion_tokens == 150
+        assert token_budget.messages[0]["role"] == "system"
+        assert token_budget.settled == [(token_budget.reservation, 321)]
+
+    asyncio.run(run())
+
+
+def test_agent_does_not_call_the_model_after_daily_budget_is_exhausted():
+    async def run():
+        provider = FixedProvider("SELECT id FROM customers")
+        token_budget = FixedTokenBudget(reject=True)
+        agent = SchemaQueryAgent(
+            provider,
+            MagicMock(),
+            "postgresql",
+            token_budget=token_budget,
+        )
+
+        result = await agent.run("List customer ids", schema_snapshot())
+
+        assert result.status == "budget_exceeded"
+        assert provider.messages is None
+        assert token_budget.settled == []
 
     asyncio.run(run())
 

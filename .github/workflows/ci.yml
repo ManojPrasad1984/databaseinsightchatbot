@@ -68,7 +68,11 @@ jobs:
         working-directory: frontend
       - run: npm test
         working-directory: frontend
-      - run: npm run build
+      - name: Build each environment profile
+        run: |
+          for environment in development staging uat production; do
+            npm run build -- --mode "$environment"
+          done
         working-directory: frontend
 
   containers:

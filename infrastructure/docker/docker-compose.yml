@@ -43,7 +43,7 @@
       - path: ../../.env
         required: false
     environment:
-      APP_ENV: local
+      APP_ENV: ${APP_ENV:-local}
       DB_HOST: postgres
       DB_PORT: 5432
       DB_NAME: ${POSTGRES_DB:?POSTGRES_DB is required}
@@ -71,7 +71,7 @@
       - path: ../../.env
         required: false
     environment:
-      APP_ENV: local
+      APP_ENV: ${APP_ENV:-local}
       DB_HOST: postgres
       DB_PORT: 5432
       DB_NAME: ${POSTGRES_DB:?POSTGRES_DB is required}
@@ -88,6 +88,10 @@
       context: ../..
       dockerfile: infrastructure/docker/frontend.Dockerfile
       args:
+        VITE_APP_ENV: ${VITE_APP_ENV:-${APP_ENV:-local}}
+        VITE_AUTH_MODE: ${VITE_AUTH_MODE:-}
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-/api/v1}
+        VITE_ENTRA_DIRECTORY_TENANT_ID: ${VITE_ENTRA_DIRECTORY_TENANT_ID:-}
         VITE_ENTRA_CLIENT_ID: ${VITE_ENTRA_CLIENT_ID:-}
         VITE_ENTRA_API_SCOPE: ${VITE_ENTRA_API_SCOPE:-}
     profiles: [app]

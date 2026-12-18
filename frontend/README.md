@@ -16,4 +16,13 @@ Set `VITE_AUTH_MODE=entra`, `VITE_ENTRA_CLIENT_ID`, `VITE_ENTRA_DIRECTORY_TENANT
 
 ## Build
 
-`npm run build` performs TypeScript checking and creates the static production build in `dist/`.
+Build the frontend with the same environment as the backend. The build mode sets the environment badge and defaults authentication safely: local uses development identity; staging, UAT, and production require Microsoft Entra.
+
+```powershell
+npm run build -- --mode development
+npm run build -- --mode staging
+npm run build -- --mode uat
+npm run build -- --mode production
+```
+
+Copy `.env.staging.example`, `.env.uat.example`, or `.env.production.example` to the matching `.env.<mode>.local` file and fill in the public Entra SPA values for that deployment. Vite embeds these public IDs and scopes in the static bundle; never put passwords, API keys, or other secrets in `VITE_*` settings. `npm run build` performs TypeScript checking and creates the default production build in `dist/`.

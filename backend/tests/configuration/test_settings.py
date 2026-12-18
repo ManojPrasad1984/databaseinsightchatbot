@@ -12,6 +12,7 @@ def test_local_configuration_loads():
     assert settings.identity.provider == "development"
     assert settings.storage.provider == "local"
     assert settings.limits.max_queries_per_tenant_per_minute == 30
+    assert settings.limits.max_ai_tokens_per_tenant_per_day == 100_000
 
 
 def test_demo_configuration_loads():
@@ -30,6 +31,26 @@ def test_production_configuration_loads():
     assert settings.ai.provider == "azure_openai"
     assert settings.identity.provider == "entra"
     assert settings.database.ssl_mode == "verify-full"
+
+
+@pytest.mark.parametrize(
+    ("environment", "expected_concurrency", "expected_daily_tokens"),
+    [("staging", 4, 50_000), ("uat", 6, 75_000)],
+)
+def test_preproduction_profiles_inherit_deployed_security_and_set_limits(
+    environment, expected_concurrency, expected_daily_tokens
+):
+    settings = get_settings(environment)
+
+    assert settings.environment == environment
+    assert settings.ai.provider == "azure_openai"
+    assert settings.identity.provider == "entra"
+    assert settings.database.ssl_mode == "verify-full"
+    assert settings.security.allowed_source_endpoints == []
+    assert settings.security.allow_mock_ai is False
+    assert settings.security.allow_development_identity is False
+    assert settings.limits.max_concurrent_queries == expected_concurrency
+    assert settings.limits.max_ai_tokens_per_tenant_per_day == expected_daily_tokens
 
 
 def test_invalid_environment_is_rejected():

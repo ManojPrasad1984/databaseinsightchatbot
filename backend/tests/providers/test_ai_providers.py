@@ -27,7 +27,11 @@ def test_ollama_provider_uses_local_chat_api():
     async def handler(request: httpx.Request):
         observed["url"] = str(request.url)
         observed["body"] = json.loads(request.content)
-        return httpx.Response(200, json={"message": {"content": "SELECT 1"}})
+        return httpx.Response(200, json={
+            "message": {"content": "SELECT 1"},
+            "prompt_eval_count": 4,
+            "eval_count": 3,
+        })
 
     async def run():
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -35,6 +39,7 @@ def test_ollama_provider_uses_local_chat_api():
         try:
             result = await provider.complete([{"role": "user", "content": "count rows"}])
             assert result == "SELECT 1"
+            assert provider.last_token_count == 7
         finally:
             await client.aclose()
 
@@ -67,7 +72,10 @@ def test_cloud_chat_providers_format_requests_without_network(
         observed["headers"] = request.headers
         return httpx.Response(
             200,
-            json={"choices": [{"message": {"content": "SELECT 1"}}]},
+            json={
+                "choices": [{"message": {"content": "SELECT 1"}}],
+                "usage": {"prompt_tokens": 11, "completion_tokens": 3},
+            },
         )
 
     async def run():
@@ -82,6 +90,7 @@ def test_cloud_chat_providers_format_requests_without_network(
         observed["provider_repr"] = repr(provider)
         try:
             assert await provider.complete([{"role": "user", "content": "count rows"}]) == "SELECT 1"
+            assert provider.last_token_count == 14
         finally:
             await client.aclose()
 

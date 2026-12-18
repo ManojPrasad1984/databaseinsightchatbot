@@ -8,7 +8,7 @@ import yaml
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 CONFIG_DIRECTORY = PROJECT_ROOT / "config"
 
-SUPPORTED_ENVIRONMENTS = {"local", "demo", "production"}
+SUPPORTED_ENVIRONMENTS = {"local", "demo", "staging", "uat", "production"}
 
 
 def deep_merge(base: dict, override: dict) -> dict:
@@ -55,11 +55,18 @@ def load_configuration(environment: str | None = None) -> dict:
         )
 
     base_config = load_yaml(CONFIG_DIRECTORY / "base.yaml")
-    environment_config = load_yaml(
-        CONFIG_DIRECTORY / f"{selected_environment}.yaml"
-    )
-
-    merged_config = deep_merge(base_config, environment_config)
+    environment_config = load_yaml(CONFIG_DIRECTORY / f"{selected_environment}.yaml")
+    parent_environment = environment_config.pop("extends", None)
+    if parent_environment is not None:
+        if parent_environment not in SUPPORTED_ENVIRONMENTS or parent_environment == selected_environment:
+            raise ValueError(f"Invalid parent environment for '{selected_environment}'.")
+        parent_config = load_yaml(CONFIG_DIRECTORY / f"{parent_environment}.yaml")
+        if "extends" in parent_config:
+            raise ValueError("Environment profiles may extend only one profile level.")
+        merged_config = deep_merge(base_config, parent_config)
+        merged_config = deep_merge(merged_config, environment_config)
+    else:
+        merged_config = deep_merge(base_config, environment_config)
     merged_config["environment"] = selected_environment
 
     allowed_source_endpoints = os.getenv("DATA_SOURCE_ALLOWED_ENDPOINTS")

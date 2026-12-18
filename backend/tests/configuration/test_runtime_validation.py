@@ -70,3 +70,11 @@ def test_production_runtime_rejects_missing_application_insights_connection_stri
 
 def test_local_runtime_does_not_require_production_secrets():
     asyncio.run(validate_runtime_configuration(get_settings("local"), {}))
+
+
+@pytest.mark.parametrize("environment_name", ["staging", "uat"])
+def test_preproduction_runtime_requires_deployed_environment_secrets(environment_name):
+    settings = ApplicationConfig.model_validate(get_settings(environment_name).model_dump())
+
+    with pytest.raises(RuntimeError, match="[Aa]pproved source database endpoints"):
+        asyncio.run(validate_runtime_configuration(settings, _valid_environment()))

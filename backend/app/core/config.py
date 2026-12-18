@@ -96,11 +96,12 @@ class LimitsConfig(StrictModel):
     max_query_rows: int = Field(default=1000, ge=1)
     max_concurrent_queries: int = Field(default=5, ge=1)
     max_queries_per_tenant_per_minute: int = Field(default=30, ge=1, le=10000)
+    max_ai_tokens_per_tenant_per_day: int = Field(default=100_000, ge=1, le=100_000_000)
     max_report_size_mb: int = Field(default=20, ge=1)
 
 
 class ApplicationConfig(StrictModel):
-    environment: Literal["local", "demo", "production"]
+    environment: Literal["local", "demo", "staging", "uat", "production"]
     app: AppConfig
     api: ApiConfig
     database: DatabaseConfig

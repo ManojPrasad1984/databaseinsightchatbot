@@ -10,6 +10,11 @@ from app.providers.ai import AIProviderError, ChatProvider
 from app.providers.embeddings import EmbeddingProvider, EmbeddingProviderError
 from app.providers.schema_discovery import RelationMetadata, SchemaSnapshot
 from app.providers.source_database import DatabaseType, execute_read_query
+from app.infrastructure.database.tenant_ai_budget import (
+    TenantAITokenBudget,
+    TenantAITokenBudgetExceeded,
+    TokenReservation,
+)
 from app.security.sql_validation import SQLValidationError, validate_read_query
 from app.services.schema_retrieval import relation_document, retrieve_schema
 
@@ -28,18 +33,22 @@ class AgentState(TypedDict, total=False):
     sql: str
     validated_sql: str
     result: dict[str, Any]
-    status: Literal["ready", "completed", "clarification", "rejected", "error"]
+    status: Literal[
+        "ready", "completed", "clarification", "rejected", "error", "budget_exceeded"
+    ]
     message: str
+    token_count: int | None
 
 
 class QueryAgentResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    status: Literal["completed", "clarification", "rejected", "error"]
+    status: Literal["completed", "clarification", "rejected", "error", "budget_exceeded"]
     message: str
     generated_sql: str | None = None
     data: dict[str, Any] | None = None
     schema_relations: tuple[str, ...] = ()
+    token_count: int | None = None
 
 
 def _schema_prompt(relations: tuple[RelationMetadata, ...]) -> str:
@@ -87,6 +96,8 @@ class SchemaQueryAgent:
         relation_embeddings: Sequence[list[float]] | None = None,
         max_result_bytes: int | None = None,
         semantic_scores: dict[str, float] | None = None,
+        token_budget: TenantAITokenBudget | None = None,
+        max_completion_tokens: int = 2000,
     ) -> None:
         if (
             max_rows < 1
@@ -100,6 +111,8 @@ class SchemaQueryAgent:
         self.max_rows = max_rows
         self.max_schema_relations = max_schema_relations
         self.max_result_bytes = max_result_bytes
+        self.token_budget = token_budget
+        self.max_completion_tokens = max_completion_tokens
         self.embedding_provider = embedding_provider
         self.relation_embeddings = (
             tuple(relation_embeddings) if relation_embeddings is not None else None
@@ -204,17 +217,45 @@ class SchemaQueryAgent:
                 ),
             },
         ]
+        reservation: TokenReservation | None = None
+        token_count: int | None = None
+        generation_succeeded = False
+        if self.token_budget is not None:
+            try:
+                reservation = await self.token_budget.reserve(
+                    messages,
+                    self.max_completion_tokens,
+                )
+            except TenantAITokenBudgetExceeded:
+                return {
+                    "status": "budget_exceeded",
+                    "message": "This tenant has reached its daily AI token limit. Try again tomorrow.",
+                }
         try:
             sql = await self.ai_provider.complete(messages)
+            generation_succeeded = True
+            provider_tokens = getattr(self.ai_provider, "last_token_count", None)
+            if isinstance(provider_tokens, int) and not isinstance(provider_tokens, bool) and provider_tokens >= 0:
+                token_count = provider_tokens
+            elif reservation is not None:
+                # If a provider omits usage, count its full conservative
+                # reservation so missing telemetry cannot bypass the cap.
+                token_count = reservation.tokens
         except AIProviderError:
             return {"status": "error", "message": "The query generation provider is unavailable."}
+        finally:
+            if reservation is not None and self.token_budget is not None:
+                await self.token_budget.settle(
+                    reservation,
+                    token_count if generation_succeeded and token_count is not None else 0,
+                )
         sql = _strip_code_fence(sql)
         if sql.strip().upper() == "NEEDS_CLARIFICATION":
             return {
                 "status": "clarification",
                 "message": "The discovered schema does not contain enough information to answer the question.",
             }
-        return {"sql": sql}
+        return {"sql": sql, "token_count": token_count}
 
     async def _validate_sql(self, state: AgentState) -> AgentState:
         try:
@@ -273,4 +314,5 @@ class SchemaQueryAgent:
             schema_relations=tuple(
                 relation.name for relation in state.get("relations", ())
             ),
+            token_count=state.get("token_count"),
         )

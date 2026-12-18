@@ -6,7 +6,7 @@ from app.core.config_loader import load_configuration
 from app.core.config_validator import validate_configuration
 
 
-@lru_cache(maxsize=3)
+@lru_cache(maxsize=5)
 def get_settings(environment: str | None = None) -> ApplicationConfig:
     """Load and validate application settings for the selected environment."""
 
