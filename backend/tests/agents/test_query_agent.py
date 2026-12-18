@@ -113,6 +113,9 @@ def test_agent_retrieves_schema_validates_and_executes_generated_sql():
             10,
             (("customers", "public"),),
             max_result_bytes=None,
+            max_sql_ast_nodes=400,
+            max_sql_joins=4,
+            max_sql_subqueries=3,
         )
 
     asyncio.run(run())

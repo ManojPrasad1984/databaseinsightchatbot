@@ -32,6 +32,33 @@ afterEach(() => {
 })
 
 describe('tenant workspace source transitions', () => {
+  it('allows general AI chat without a data source', async () => {
+    let submitted: Record<string, unknown> | null = null
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input), 'http://localhost').pathname
+      if (path === '/api/v1/queries/history') return mockResponse({ items: [] })
+      if (path === '/api/v1/data-sources') return mockResponse({ items: [], can_manage: false })
+      if (path === '/api/v1/queries') {
+        submitted = JSON.parse(String(init?.body)) as Record<string, unknown>
+        return mockResponse({
+          query_id: 'chat-1', schema_snapshot_id: null, status: 'answered',
+          message: 'I am Database Insight AI.', ai_tokens_used: 12,
+          generated_sql: null, data: null,
+        })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    }) as unknown as typeof fetch)
+
+    const user = userEvent.setup()
+    render(<App auth={{ mode: 'entra', identity: 'analyst@example.test', getHeaders: async () => ({}) }} />)
+    await user.type(screen.getByRole('textbox', { name: 'Question' }), 'Hi, what is your name?')
+    await user.click(screen.getByRole('button', { name: 'Ask' }))
+
+    expect(await screen.findByText('AI answer')).toBeTruthy()
+    expect(screen.getByText('I am Database Insight AI.')).toBeTruthy()
+    expect(submitted).toMatchObject({ data_source_id: null, question: 'Hi, what is your name?' })
+  })
+
   it('does not show a previous source schema or result after switching sources', async () => {
     const calls: Array<{ path: string; init?: RequestInit }> = []
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -62,7 +89,7 @@ describe('tenant workspace source transitions', () => {
     await screen.findByText('orders')
     const sourcePicker = screen.getByRole('combobox')
     await user.type(screen.getByRole('textbox', { name: 'Question' }), 'List order ids')
-    await user.click(screen.getByRole('button', { name: 'Ask database' }))
+    await user.click(screen.getByRole('button', { name: 'Ask' }))
     await screen.findByText('Query complete')
     expect(screen.getByText('42')).toBeTruthy()
 

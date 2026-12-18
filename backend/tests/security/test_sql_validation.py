@@ -128,3 +128,26 @@ def test_relations_outside_discovered_schema_are_rejected(query, allowed):
     dialect = "sqlserver" if "warehouse." in query else "postgresql"
     with pytest.raises(SQLValidationError):
         validate_read_query(query, dialect, allowed_relations=allowed)
+
+
+def test_query_exceeding_configured_join_limit_is_rejected_before_execution():
+    sql = (
+        "SELECT c.id FROM customers c "
+        "JOIN orders o ON o.customer_id = c.id "
+        "JOIN products p ON p.id = o.product_id"
+    )
+
+    with pytest.raises(SQLValidationError, match="complexity limits"):
+        validate_read_query(sql, "postgresql", max_joins=1)
+
+
+def test_cartesian_join_is_rejected():
+    with pytest.raises(SQLValidationError, match="Cross joins are not allowed"):
+        validate_read_query("SELECT c.id FROM customers c JOIN orders o", "postgresql")
+
+
+def test_query_with_too_many_ast_nodes_is_rejected():
+    expression = " AND ".join(f"id = {number}" for number in range(30))
+
+    with pytest.raises(SQLValidationError, match="complexity limits"):
+        validate_read_query(f"SELECT id FROM customers WHERE {expression}", "postgresql", max_ast_nodes=50)

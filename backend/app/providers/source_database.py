@@ -287,6 +287,9 @@ async def execute_read_query(
     max_rows: int,
     allowed_relations: Sequence[tuple[str, str | None]],
     max_result_bytes: int | None = None,
+    max_sql_ast_nodes: int = 400,
+    max_sql_joins: int = 4,
+    max_sql_subqueries: int = 3,
 ) -> dict[str, Any]:
     """Validate, execute read-only, and cap rows and serialized result size."""
 
@@ -298,6 +301,9 @@ async def execute_read_query(
         _DIALECTS[database_type],
         max_rows + 1,
         allowed_relations,
+        max_ast_nodes=max_sql_ast_nodes,
+        max_joins=max_sql_joins,
+        max_subqueries=max_sql_subqueries,
     )
     if engine.dialect.name != _ENGINE_DIALECTS[database_type]:
         raise ValueError("Query dialect does not match the connected data source.")

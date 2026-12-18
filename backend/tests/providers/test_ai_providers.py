@@ -15,10 +15,20 @@ from app.providers.ai import (
 )
 
 
-def test_local_profile_uses_zero_cost_mock_provider():
+def test_local_profile_uses_local_ollama_without_paid_service():
     provider = create_ai_provider(get_settings("local").ai, {})
 
-    assert asyncio.run(provider.complete([{"role": "user", "content": "hello"}])) == "SELECT 1"
+    assert isinstance(provider, OllamaProvider)
+    assert provider.model == "qwen2.5:3b"
+    assert provider.endpoint == "http://127.0.0.1:11434"
+    asyncio.run(provider.aclose())
+
+
+def test_mock_provider_never_generates_a_database_query():
+    from app.providers.ai import MockAIProvider
+
+    with pytest.raises(AIProviderError, match="test-only"):
+        asyncio.run(MockAIProvider().complete([{"role": "user", "content": "hello"}]))
 
 
 def test_ollama_provider_uses_local_chat_api():
@@ -127,6 +137,19 @@ def test_azure_factory_requires_endpoint_and_key_before_use():
 def test_remote_http_endpoints_are_rejected():
     with pytest.raises(ValueError, match="HTTPS"):
         OllamaProvider(model="model", endpoint="http://ollama.example.com")
+
+
+def test_docker_host_ollama_endpoint_is_allowed_only_for_local_provider():
+    provider = OllamaProvider(model="model", endpoint="http://host.docker.internal:11434")
+    assert provider.endpoint == "http://host.docker.internal:11434"
+    asyncio.run(provider.aclose())
+
+    with pytest.raises(ValueError, match="HTTPS"):
+        OpenAIChatProvider(
+            model="model",
+            endpoint="http://host.docker.internal:1234",
+            api_key=SecretStr("test-key-never-print"),
+        )
 
 
 def test_provider_errors_do_not_disclose_response_body():

@@ -2,7 +2,8 @@
   debug: true
 
 ai:
-  provider: "mock"
+  provider: "ollama"
+  model: "qwen2.5:3b"
 
 database:
   platform: "postgresql"

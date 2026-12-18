@@ -21,10 +21,19 @@ class ChatProvider(Protocol):
     async def aclose(self) -> None: ...
 
 
-def _require_safe_endpoint(endpoint: str, allow_local_http: bool = True) -> str:
+def _require_safe_endpoint(
+    endpoint: str,
+    allow_local_http: bool = True,
+    allow_host_docker_internal: bool = False,
+) -> str:
     parsed = urlparse(endpoint)
     is_loopback = parsed.hostname in {"localhost", "127.0.0.1", "::1"}
-    if parsed.scheme != "https" and not (allow_local_http and is_loopback and parsed.scheme == "http"):
+    is_docker_host = allow_host_docker_internal and parsed.hostname == "host.docker.internal"
+    if parsed.scheme != "https" and not (
+        allow_local_http
+        and (is_loopback or is_docker_host)
+        and parsed.scheme == "http"
+    ):
         raise ValueError("AI provider endpoints must use HTTPS, except for loopback development services.")
     if not parsed.netloc or parsed.username or parsed.password:
         raise ValueError("AI provider endpoint is invalid.")
@@ -32,13 +41,13 @@ def _require_safe_endpoint(endpoint: str, allow_local_http: bool = True) -> str:
 
 
 class MockAIProvider:
-    """Deterministic zero-cost provider for local development and tests."""
+    """Explicit test double; never invent SQL or pretend to answer."""
 
     last_token_count: int | None = 0
 
     async def complete(self, messages: Sequence[dict[str, str]]) -> str:
         del messages
-        return "SELECT 1"
+        raise AIProviderError("Mock AI is a test-only provider and cannot answer questions.")
 
     async def aclose(self) -> None:
         return None
@@ -56,7 +65,11 @@ class OllamaProvider:
     ) -> None:
         self.model = model
         self.last_token_count: int | None = None
-        self.endpoint = _require_safe_endpoint(endpoint)
+        self.endpoint = _require_safe_endpoint(
+            endpoint,
+            allow_local_http=True,
+            allow_host_docker_internal=True,
+        )
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.client = client or httpx.AsyncClient(timeout=timeout_seconds)

@@ -100,6 +100,9 @@ def validate_read_query(
     dialect: str,
     max_rows: int = 1000,
     allowed_relations: Iterable[tuple[str, str | None]] | None = None,
+    max_ast_nodes: int = 400,
+    max_joins: int = 4,
+    max_subqueries: int = 3,
 ) -> ValidatedQuery:
     """Accept exactly one safe SELECT and apply a maximum result row count."""
 
@@ -109,6 +112,8 @@ def validate_read_query(
         raise SQLValidationError("SQL query exceeds the maximum allowed length.")
     if max_rows < 1:
         raise ValueError("max_rows must be a positive integer.")
+    if min(max_ast_nodes, max_joins, max_subqueries) < 0:
+        raise ValueError("SQL complexity limits cannot be negative.")
 
     normalized_dialect = _DIALECTS.get(dialect.strip().lower())
     if normalized_dialect is None:
@@ -125,6 +130,17 @@ def validate_read_query(
     statement = statements[0]
     if not isinstance(statement, (exp.Select, exp.SetOperation)):
         raise SQLValidationError("Only SELECT queries are allowed.")
+
+    nodes = list(statement.walk())
+    joins = list(statement.find_all(exp.Join))
+    subqueries = list(statement.find_all(exp.Subquery))
+    if len(nodes) > max_ast_nodes or len(joins) > max_joins or len(subqueries) > max_subqueries:
+        raise SQLValidationError("The query exceeds the configured complexity limits.")
+    for join in joins:
+        if str(join.args.get("kind", "")).upper() == "CROSS":
+            raise SQLValidationError("Cross joins are not allowed.")
+        if not join.args.get("on") and not join.args.get("using"):
+            raise SQLValidationError("Joins must include a matching condition.")
 
     for node in statement.walk():
         if isinstance(node, _FORBIDDEN_EXPRESSIONS):

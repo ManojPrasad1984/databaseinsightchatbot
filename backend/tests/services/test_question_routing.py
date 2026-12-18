@@ -1,0 +1,34 @@
+import pytest
+
+from app.services.question_routing import QuestionRoute, classify_question
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Hi, what is your name?",
+        "What can you help me with?",
+        "Explain how this application works",
+        "What is machine learning?",
+    ],
+)
+def test_general_questions_do_not_require_a_data_source(question):
+    assert classify_question(question) == QuestionRoute.GENERAL
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Show recent records",
+        "How many rows are in each table?",
+        "Which products had the highest revenue last quarter?",
+        "Give the names of tables you have access to",
+        "List customers in the database",
+    ],
+)
+def test_clear_data_questions_are_sent_to_the_guarded_sql_path(question):
+    assert classify_question(question) == QuestionRoute.DATA
+
+
+def test_ambiguous_prompt_stays_out_of_database_path():
+    assert classify_question("What is a good way to organize a project?") == QuestionRoute.GENERAL

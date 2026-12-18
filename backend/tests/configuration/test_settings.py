@@ -8,7 +8,7 @@ def test_local_configuration_loads():
     settings = get_settings("local")
 
     assert settings.environment == "local"
-    assert settings.ai.provider == "mock"
+    assert settings.ai.provider == "ollama"
     assert settings.identity.provider == "development"
     assert settings.storage.provider == "local"
     assert settings.limits.max_queries_per_tenant_per_minute == 30

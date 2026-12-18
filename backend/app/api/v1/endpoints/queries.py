@@ -12,15 +12,19 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.query_agent import QueryAgentResult, SchemaQueryAgent
+from app.agents.chat_agent import answer_general_question
 from app.api.authentication import get_current_user
 from app.api.dependencies import get_db_session
 from app.core.settings import get_settings
 from app.infrastructure.database.concurrency import acquire_global_query_slot
 from app.infrastructure.database.tenant_rate_limit import acquire_tenant_query_slot
 from app.infrastructure.database.session import get_session_factory
-from app.infrastructure.database.tenant_ai_budget import TenantAITokenBudget
+from app.infrastructure.database.tenant_ai_budget import (
+    TenantAITokenBudget,
+    TenantAITokenBudgetExceeded,
+)
 from app.infrastructure.database.models import DataSource, QueryHistory, User
-from app.providers.ai import create_ai_provider
+from app.providers.ai import AIProviderError, create_ai_provider
 from app.providers.embeddings import EmbeddingProviderError, create_embedding_provider
 from app.providers.source_database import (
     create_source_engine,
@@ -29,6 +33,8 @@ from app.providers.source_database import (
     validate_source_host_policy,
 )
 from app.services.schema_catalog import persist_schema_snapshot, schema_fingerprint
+from app.services.question_routing import QuestionRoute, classify_question
+from app.services.query_response_cache import query_response_cache
 from app.services.schema_embeddings import (
     ensure_relation_embeddings,
     find_semantic_relation_scores,
@@ -41,7 +47,7 @@ _query_slots = asyncio.Semaphore(get_settings().limits.max_concurrent_queries)
 class QueryRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    data_source_id: UUID
+    data_source_id: UUID | None = None
     question: str = Field(min_length=1, max_length=2000)
 
 
@@ -131,7 +137,7 @@ async def ask_database(
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> QueryResponse:
-    """Generate and run a schema-scoped read query for the authenticated tenant."""
+    """Answer a general question or run an explicitly requested data query."""
 
     settings = get_settings()
     if not settings.security.enforce_read_only_queries or not settings.security.require_sql_validation:
@@ -140,54 +146,78 @@ async def ask_database(
             detail="Secure query execution is not enabled.",
         )
 
-    source_result = await session.execute(
-        select(DataSource).where(
-            DataSource.id == request.data_source_id,
-            DataSource.tenant_id == user.tenant_id,
-            DataSource.is_active.is_(True),
-        )
-    )
-    data_source = source_result.scalar_one_or_none()
-    if data_source is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Data source was not found.",
-        )
-
-    if _query_slots.locked():
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="The query service is at its concurrency limit. Try again shortly.",
-            headers={"Retry-After": "1"},
-        )
-    async with _query_slots:
-        # Close the identity/source lookup transaction before the rate counter
-        # update so its row lock is not held for the duration of model/SQL work.
-        await session.commit()
-        await _set_tenant_context(session, user.tenant_id)
-        has_tenant_slot = await acquire_tenant_query_slot(
-            session,
-            user.tenant_id,
-            settings.limits.max_queries_per_tenant_per_minute,
-        )
-        await _set_tenant_context(session, user.tenant_id)
-        if not has_tenant_slot:
+    route = classify_question(request.question)
+    data_source = None
+    if route == QuestionRoute.DATA:
+        if request.data_source_id is None:
             raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="This tenant has reached its query rate limit. Try again next minute.",
-                headers={"Retry-After": "60"},
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Select a data source for questions about database records.",
             )
-        has_global_slot = await acquire_global_query_slot(
-            session,
-            settings.limits.max_concurrent_queries,
+        source_result = await session.execute(
+            select(DataSource).where(
+                DataSource.id == request.data_source_id,
+                DataSource.tenant_id == user.tenant_id,
+                DataSource.is_active.is_(True),
+            )
         )
-        if not has_global_slot:
+        data_source = source_result.scalar_one_or_none()
+        if data_source is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Data source was not found.",
+            )
+
+    cache_key = query_response_cache.key(
+        user.tenant_id,
+        user.id,
+        data_source.id if data_source else None,
+        request.question,
+    )
+
+    async def execute_once() -> QueryResponse:
+        if _query_slots.locked():
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="The query service is at its shared concurrency limit. Try again shortly.",
+                detail="The query service is at its concurrency limit. Try again shortly.",
                 headers={"Retry-After": "1"},
             )
-        return await _run_query(request, user, session, data_source, settings)
+        async with _query_slots:
+            # Close source lookup before rate admission; retain the global
+            # transaction lock only while one uncached operation is running.
+            await session.commit()
+            await _set_tenant_context(session, user.tenant_id)
+            has_tenant_slot = await acquire_tenant_query_slot(
+                session,
+                user.tenant_id,
+                settings.limits.max_queries_per_tenant_per_minute,
+            )
+            await _set_tenant_context(session, user.tenant_id)
+            if not has_tenant_slot:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="This tenant has reached its query rate limit. Try again next minute.",
+                    headers={"Retry-After": "60"},
+                )
+            has_global_slot = await acquire_global_query_slot(
+                session,
+                settings.limits.max_concurrent_queries,
+            )
+            if not has_global_slot:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="The query service is at its shared concurrency limit. Try again shortly.",
+                    headers={"Retry-After": "1"},
+                )
+            if route == QuestionRoute.GENERAL:
+                return await _run_general_question(request, user, session, settings)
+            return await _run_query(request, user, session, data_source, settings)
+
+    return await query_response_cache.get_or_create(
+        cache_key,
+        settings.limits.duplicate_query_cache_ttl_seconds,
+        execute_once,
+    )
 
 
 async def _set_tenant_context(session: AsyncSession, tenant_id: UUID) -> None:
@@ -199,6 +229,83 @@ async def _set_tenant_context(session: AsyncSession, tenant_id: UUID) -> None:
             "set_config('app.identity_lookup', 'off', true)"
         ),
         {"tenant_id": str(tenant_id)},
+    )
+
+
+async def _run_general_question(
+    request: QueryRequest,
+    user: User,
+    session: AsyncSession,
+    settings,
+) -> QueryResponse:
+    """Ask the configured LLM without connecting to any data source."""
+
+    history = QueryHistory(
+        tenant_id=user.tenant_id,
+        user_id=user.id,
+        data_source_id=None,
+        question=request.question,
+        execution_status="pending",
+    )
+    session.add(history)
+    await session.flush()
+    started = perf_counter()
+    provider = None
+    token_count = None
+    try:
+        generic_ai_config = settings.ai.model_copy(
+            update={"max_tokens": min(settings.ai.max_tokens, 500)}
+        )
+        provider = create_ai_provider(generic_ai_config)
+        selected_provider = os.environ.get("AI_PROVIDER", settings.ai.provider).strip().lower()
+        token_budget = None
+        if selected_provider in {"azure_openai", "openai"}:
+            token_budget = TenantAITokenBudget(
+                user.tenant_id,
+                settings.limits.max_ai_tokens_per_tenant_per_day,
+                get_session_factory(),
+            )
+        answer, token_count = await answer_general_question(
+            provider,
+            request.question,
+            token_budget,
+            max_completion_tokens=generic_ai_config.max_tokens,
+        )
+        history.execution_status = "answered"
+        history.ai_tokens_used = token_count
+        message = answer
+        response_status = "answered"
+    except AIProviderError:
+        history.execution_status = "error"
+        history.error_code = "chat_provider_unavailable"
+        message = (
+            "The configured AI provider is unavailable. For local chat, start Ollama and "
+            "download the configured model, then try again."
+        )
+        response_status = "error"
+    except TenantAITokenBudgetExceeded:
+        history.execution_status = "budget_exceeded"
+        history.error_code = "tenant_ai_token_budget_exceeded"
+        message = "This tenant has reached its daily AI token limit. Try again tomorrow."
+        response_status = "budget_exceeded"
+    except Exception:
+        history.execution_status = "error"
+        history.error_code = "chat_service_unavailable"
+        message = "The general chat request could not be completed. Try again shortly."
+        response_status = "error"
+    finally:
+        history.execution_duration_ms = max(0, int((perf_counter() - started) * 1000))
+        if provider is not None:
+            try:
+                await provider.aclose()
+            except Exception:
+                pass
+    await session.commit()
+    return QueryResponse(
+        query_id=history.id,
+        status=response_status,
+        message=message,
+        ai_tokens_used=token_count,
     )
 
 
@@ -298,6 +405,9 @@ async def _run_query(
             semantic_scores=semantic_scores,
             token_budget=token_budget,
             max_completion_tokens=settings.ai.max_tokens,
+            max_sql_ast_nodes=settings.security.max_sql_ast_nodes,
+            max_sql_joins=settings.security.max_sql_joins,
+            max_sql_subqueries=settings.security.max_sql_subqueries,
         )
         result = await agent.run(request.question, schema)
     except Exception:

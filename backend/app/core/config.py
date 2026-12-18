@@ -90,6 +90,9 @@ class SecurityConfig(StrictModel):
     allow_mock_ai: bool = True
     allow_development_identity: bool = True
     allowed_source_endpoints: list[str] = Field(default_factory=list)
+    max_sql_ast_nodes: int = Field(default=400, ge=50, le=2000)
+    max_sql_joins: int = Field(default=4, ge=0, le=20)
+    max_sql_subqueries: int = Field(default=3, ge=0, le=20)
 
 
 class LimitsConfig(StrictModel):
@@ -97,6 +100,7 @@ class LimitsConfig(StrictModel):
     max_concurrent_queries: int = Field(default=5, ge=1)
     max_queries_per_tenant_per_minute: int = Field(default=30, ge=1, le=10000)
     max_ai_tokens_per_tenant_per_day: int = Field(default=100_000, ge=1, le=100_000_000)
+    duplicate_query_cache_ttl_seconds: int = Field(default=15, ge=0, le=300)
     max_report_size_mb: int = Field(default=20, ge=1)
 
 

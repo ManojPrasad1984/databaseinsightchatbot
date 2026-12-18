@@ -98,6 +98,9 @@ class SchemaQueryAgent:
         semantic_scores: dict[str, float] | None = None,
         token_budget: TenantAITokenBudget | None = None,
         max_completion_tokens: int = 2000,
+        max_sql_ast_nodes: int = 400,
+        max_sql_joins: int = 4,
+        max_sql_subqueries: int = 3,
     ) -> None:
         if (
             max_rows < 1
@@ -113,6 +116,9 @@ class SchemaQueryAgent:
         self.max_result_bytes = max_result_bytes
         self.token_budget = token_budget
         self.max_completion_tokens = max_completion_tokens
+        self.max_sql_ast_nodes = max_sql_ast_nodes
+        self.max_sql_joins = max_sql_joins
+        self.max_sql_subqueries = max_sql_subqueries
         self.embedding_provider = embedding_provider
         self.relation_embeddings = (
             tuple(relation_embeddings) if relation_embeddings is not None else None
@@ -267,6 +273,9 @@ class SchemaQueryAgent:
                 _SQL_DIALECTS[self.database_type],
                 self.max_rows + 1,
                 allowed_relations,
+                max_ast_nodes=self.max_sql_ast_nodes,
+                max_joins=self.max_sql_joins,
+                max_subqueries=self.max_sql_subqueries,
             )
         except SQLValidationError:
             return {
@@ -287,6 +296,9 @@ class SchemaQueryAgent:
                     for relation in state["relations"]
                 ),
                 max_result_bytes=self.max_result_bytes,
+                max_sql_ast_nodes=self.max_sql_ast_nodes,
+                max_sql_joins=self.max_sql_joins,
+                max_sql_subqueries=self.max_sql_subqueries,
             )
         except Exception:
             # Database exception text can contain SQL, identifiers, or values.

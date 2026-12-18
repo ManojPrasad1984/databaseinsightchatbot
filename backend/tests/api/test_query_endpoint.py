@@ -286,6 +286,89 @@ def test_query_endpoint_requires_authentication():
     asyncio.run(run())
 
 
+def test_general_chat_answers_without_selecting_or_connecting_to_a_data_source():
+    async def run():
+        tenant_id = uuid4()
+        user = User(id=uuid4(), tenant_id=tenant_id, identity_provider="local", is_active=True)
+        session = FakeSession(None)
+        provider = MagicMock()
+        provider.aclose = AsyncMock()
+
+        async def current_user_override():
+            return user
+
+        async def session_override():
+            yield session
+
+        app.dependency_overrides[get_current_user] = current_user_override
+        app.dependency_overrides[get_db_session] = session_override
+        try:
+            with (
+                patch("app.api.v1.endpoints.queries.create_ai_provider", return_value=provider),
+                patch(
+                    "app.api.v1.endpoints.queries.answer_general_question",
+                    new=AsyncMock(return_value=("I'm Database Insight AI.", 12)),
+                ),
+                patch(
+                    "app.api.v1.endpoints.queries.acquire_tenant_query_slot",
+                    new=AsyncMock(return_value=True),
+                ),
+                patch("app.api.v1.endpoints.queries.create_source_engine") as source_engine,
+                patch("app.api.v1.endpoints.queries.discover_source_schema") as discover_schema,
+                patch("app.api.v1.endpoints.queries.SchemaQueryAgent") as sql_agent,
+            ):
+                transport = httpx.ASGITransport(app=app)
+                async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                    response = await client.post(
+                        "/api/v1/queries",
+                        json={"question": "Hi, what is your name?"},
+                    )
+        finally:
+            app.dependency_overrides.clear()
+
+        assert response.status_code == 200
+        assert response.json()["status"] == "answered"
+        assert response.json()["message"] == "I'm Database Insight AI."
+        assert session.records[0].data_source_id is None
+        assert session.records[0].execution_status == "answered"
+        source_engine.assert_not_called()
+        discover_schema.assert_not_called()
+        sql_agent.assert_not_called()
+        provider.aclose.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+def test_data_question_without_source_is_rejected_before_any_query_work():
+    async def run():
+        user = User(id=uuid4(), tenant_id=uuid4(), identity_provider="local", is_active=True)
+        session = FakeSession(None)
+
+        async def current_user_override():
+            return user
+
+        async def session_override():
+            yield session
+
+        app.dependency_overrides[get_current_user] = current_user_override
+        app.dependency_overrides[get_db_session] = session_override
+        try:
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                response = await client.post(
+                    "/api/v1/queries",
+                    json={"question": "How many rows are in each table?"},
+                )
+        finally:
+            app.dependency_overrides.clear()
+
+        assert response.status_code == 422
+        assert "Select a data source" in response.json()["detail"]
+        assert session.records == []
+
+    asyncio.run(run())
+
+
 def test_query_endpoint_rejects_work_when_concurrency_slots_are_full():
     async def run():
         tenant_id = uuid4()

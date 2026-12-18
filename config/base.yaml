@@ -56,9 +56,13 @@ security:
   allow_mock_ai: true
   allow_development_identity: true
   allowed_source_endpoints: []
+  max_sql_ast_nodes: 400
+  max_sql_joins: 4
+  max_sql_subqueries: 3
 
 limits:
   max_query_rows: 1000
   max_concurrent_queries: 5
   max_ai_tokens_per_tenant_per_day: 100000
+  duplicate_query_cache_ttl_seconds: 15
   max_report_size_mb: 20

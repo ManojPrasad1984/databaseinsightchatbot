@@ -32,7 +32,7 @@ type QueryHistoryItem = {
 type QueryResponse = {
   query_id: string
   schema_snapshot_id: string | null
-  status: 'completed' | 'clarification' | 'rejected' | 'error' | 'budget_exceeded'
+  status: 'completed' | 'answered' | 'clarification' | 'rejected' | 'error' | 'budget_exceeded'
   message: string
   ai_tokens_used: number | null
   generated_sql: string | null
@@ -281,7 +281,7 @@ export function App({ auth }: { auth: AuthSession }) {
   }
 
   async function runQuery(nextQuestion = question) {
-    if (!selectedSource || !nextQuestion.trim() || !identity) return
+    if (!nextQuestion.trim() || !identity) return
     const sourceId = selectedSource
     setBusy(true)
     setError('')
@@ -289,7 +289,7 @@ export function App({ auth }: { auth: AuthSession }) {
     try {
       const result = await request<QueryResponse>('/queries', {
         method: 'POST',
-        body: JSON.stringify({ data_source_id: sourceId, question: nextQuestion.trim() }),
+        body: JSON.stringify({ data_source_id: sourceId || null, question: nextQuestion.trim() }),
       })
       setQueryState({ sourceId, question: nextQuestion.trim(), response: result })
       setHistoryRefreshCounter((count) => count + 1)
@@ -422,14 +422,14 @@ export function App({ auth }: { auth: AuthSession }) {
               <div className="composer-label"><span className="sparkle-icon"><Sparkles size={15} /></span><span>NEW QUESTION</span></div>
               <div className="composer-source"><Database size={14} /><span>{selected?.name ?? 'No source selected'}</span>{selected && <span className="source-type">{selected.database_type}</span>}</div>
             </div>
-            <textarea value={question} onChange={(event) => setQuestion(event.target.value)} onKeyDown={handleQuestionKeyDown} placeholder="e.g. Which products had the highest revenue last quarter?" maxLength={2000} disabled={!identity || !selectedSource || busy} aria-label="Question" />
+            <textarea value={question} onChange={(event) => setQuestion(event.target.value)} onKeyDown={handleQuestionKeyDown} placeholder="Ask a general question or ask about your data…" maxLength={2000} disabled={!identity || busy} aria-label="Question" />
             <div className="composer-bottomline">
               <div className="composer-hint"><span className="kbd">↵</span> to ask <span className="hint-separator">·</span> <span className="kbd">shift</span> + <span className="kbd">↵</span> for a new line</div>
-              <div className="composer-actions"><span className="char-count">{question.length}/2000</span><button type="button" className="run-button" onClick={() => void runQuery()} disabled={!identity || !selectedSource || !question.trim() || busy}>{busy ? <LoaderCircle size={16} className="spin" /> : <Play size={15} fill="currentColor" />}{busy ? 'Working…' : 'Ask database'}</button></div>
+              <div className="composer-actions"><span className="char-count">{question.length}/2000</span><button type="button" className="run-button" onClick={() => void runQuery()} disabled={!identity || !question.trim() || busy}>{busy ? <LoaderCircle size={16} className="spin" /> : <Play size={15} fill="currentColor" />}{busy ? 'Working…' : 'Ask'}</button></div>
             </div>
           </section>
 
-          <div className="suggestion-row"><span className="suggestion-label">TRY ASKING</span>{['Show me a sample of recent records', 'How many rows are in each table?', 'Which categories have the most records?'].map((sample) => <button className="suggestion-chip" key={sample} onClick={() => { setQuestion(sample); if (identity && selectedSource) void runQuery(sample) }} type="button" disabled={!identity || !selectedSource || busy}>{sample}</button>)}</div>
+          <div className="suggestion-row"><span className="suggestion-label">TRY ASKING</span>{['What can you help me with?', 'Show recent records', 'How many rows are in each table?'].map((sample) => <button className="suggestion-chip" key={sample} onClick={() => { setQuestion(sample); if (identity) void runQuery(sample) }} type="button" disabled={!identity || busy}>{sample}</button>)}</div>
 
           {error && <div className="error-banner" role="alert"><CircleHelp size={17} /><span>{error}</span><button type="button" onClick={() => setError('')} aria-label="Dismiss error">×</button></div>}
 
@@ -440,7 +440,7 @@ export function App({ auth }: { auth: AuthSession }) {
 
           {response && !busy && (
             <section className="result-card">
-              <div className="result-header"><div className="result-title-wrap"><span className={`result-status ${response.status}`}><span /></span><div><div className="result-heading">{response.status === 'completed' ? 'Query complete' : response.status === 'clarification' ? 'More context needed' : response.status === 'rejected' ? 'Query blocked' : response.status === 'budget_exceeded' ? 'Daily AI token limit reached' : 'Query unavailable'}</div><div className="result-subtitle">{recentQuestion}{response.ai_tokens_used ? ` · ${response.ai_tokens_used.toLocaleString()} AI tokens` : ''}</div></div></div>{response.data && <div className="export-actions"><button type="button" className="export-button" onClick={exportPdfReport}><FileDown size={15} /> Export PDF report</button><button type="button" className="export-button secondary" onClick={() => downloadCsv(response.data!)}><Download size={15} /> CSV</button></div>}</div>
+              <div className="result-header"><div className="result-title-wrap"><span className={`result-status ${response.status}`}><span /></span><div><div className="result-heading">{response.status === 'completed' ? 'Query complete' : response.status === 'answered' ? 'AI answer' : response.status === 'clarification' ? 'More context needed' : response.status === 'rejected' ? 'Query blocked' : response.status === 'budget_exceeded' ? 'Daily AI token limit reached' : 'Request unavailable'}</div><div className="result-subtitle">{recentQuestion}{response.ai_tokens_used ? ` · ${response.ai_tokens_used.toLocaleString()} AI tokens` : ''}</div></div></div>{response.data && <div className="export-actions"><button type="button" className="export-button" onClick={exportPdfReport}><FileDown size={15} /> Export PDF report</button><button type="button" className="export-button secondary" onClick={() => downloadCsv(response.data!)}><Download size={15} /> CSV</button></div>}</div>
               <div className={`result-message ${response.status}`}>{response.message}</div>
               {response.generated_sql && <div className="sql-panel"><button type="button" className="sql-heading" onClick={() => setShowSql((visible) => !visible)}><span><FileCode2 size={15} /> GENERATED SQL</span><ChevronDown size={15} className={showSql ? '' : 'rotated'} /></button>{showSql && <pre><code>{response.generated_sql}</code></pre>}</div>}
               {response.data && <>
@@ -451,7 +451,7 @@ export function App({ auth }: { auth: AuthSession }) {
             </section>
           )}
 
-          {identity && !response && !busy && <div className="quiet-empty"><div className="empty-graphic"><Search size={19} /><span /></div><strong>{selectedSource ? 'Your results will appear here' : 'Select a data source to get started'}</strong><span>{selectedSource ? 'Ask a question in plain language, or choose an example above.' : 'Your schema and recent questions will appear after you connect a source.'}</span></div>}
+          {identity && !response && !busy && <div className="quiet-empty"><div className="empty-graphic"><Search size={19} /><span /></div><strong>{selectedSource ? 'Your answer will appear here' : 'Ask a general question, or connect a data source'}</strong><span>{selectedSource ? 'General questions go to the AI assistant; questions about records use this data source.' : 'General chat works without a source. Connect one when you want answers from your data.'}</span></div>}
           <footer className="page-footer"><span><ShieldCheck size={13} /> Read queries are validated and row-limited</span><span>Database Insight AI <span className="footer-dot">·</span> Local-first</span></footer>
         </div>
       </main>
