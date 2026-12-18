@@ -7,6 +7,7 @@ import pytest
 from app.core.config import SearchConfig
 from app.providers.embeddings import (
     EmbeddingProviderError,
+    OpenAIEmbeddingProvider,
     OllamaEmbeddingProvider,
     create_embedding_provider,
 )
@@ -90,3 +91,37 @@ def test_embedding_provider_is_opt_in_and_local_only():
     assert isinstance(provider, OllamaEmbeddingProvider)
     assert provider.endpoint == "http://127.0.0.1:11434"
     asyncio.run(provider.aclose())
+
+
+def test_openai_embeddings_use_configured_dimensions_and_sort_response():
+    async def run():
+        async def handler(request):
+            assert request.url.path == "/v1/embeddings"
+            assert request.headers["Authorization"] == "Bearer test-key"
+            payload = json.loads(request.read())
+            assert payload["dimensions"] == 2
+            return httpx.Response(200, json={"data": [
+                {"index": 1, "embedding": [0.0, 1.0]},
+                {"index": 0, "embedding": [1.0, 0.0]},
+            ]})
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        provider = OpenAIEmbeddingProvider(
+            "text-embedding-3-small", SecretStr("test-key"), dimensions=2, client=client
+        )
+        try:
+            assert await provider.embed(["first", "second"]) == [[1.0, 0.0], [0.0, 1.0]]
+            assert provider.model == "text-embedding-3-small:2d"
+        finally:
+            await client.aclose()
+
+    from pydantic import SecretStr
+
+    asyncio.run(run())
+
+
+def test_openai_embedding_provider_requires_api_key_when_selected():
+    with pytest.raises(ValueError, match="OPENAI_API_KEY"):
+        create_embedding_provider(
+            SearchConfig(provider="postgresql", embedding_provider="openai"), {}
+        )

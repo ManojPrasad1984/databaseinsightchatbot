@@ -50,8 +50,9 @@ class AIConfig(StrictModel):
 class SearchConfig(StrictModel):
     provider: Literal["postgresql", "azure_ai_search"]
     vector_enabled: bool = True
-    embedding_provider: Literal["lexical", "ollama"] = "lexical"
+    embedding_provider: Literal["lexical", "ollama", "openai"] = "lexical"
     embedding_model: str = "embeddinggemma"
+    embedding_dimensions: int = Field(default=768, ge=1, le=16000)
     embedding_endpoint: str = "http://127.0.0.1:11434"
     embedding_timeout_seconds: int = Field(default=20, ge=1, le=120)
 
@@ -97,6 +98,7 @@ class SecurityConfig(StrictModel):
 
 class LimitsConfig(StrictModel):
     max_query_rows: int = Field(default=1000, ge=1)
+    max_schema_relations: int = Field(default=12, ge=1, le=64)
     max_concurrent_queries: int = Field(default=5, ge=1)
     max_queries_per_tenant_per_minute: int = Field(default=30, ge=1, le=10000)
     max_ai_tokens_per_tenant_per_day: int = Field(default=100_000, ge=1, le=100_000_000)

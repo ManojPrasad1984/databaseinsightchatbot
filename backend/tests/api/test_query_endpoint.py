@@ -8,8 +8,10 @@ import pytest
 from app.agents.query_agent import QueryAgentResult
 from app.api.authentication import get_current_user
 from app.api.dependencies import get_db_session
+from app.api.v1.endpoints.queries import QueryResponse
 from app.infrastructure.database.models import DataSource, QueryHistory, User
 from app.main import app
+from app.services.question_routing import QuestionRoute
 
 
 class FakeSession:
@@ -155,10 +157,74 @@ def test_query_endpoint_runs_and_persists_a_tenant_scoped_query():
         assert history.question == "Count active customers"
         assert history.generated_sql == "SELECT COUNT(*) FROM customers"
         assert history.ai_tokens_used == 48
-        assert "data_sources.tenant_id" in str(session.statements[0])
+        assert any("data_sources.tenant_id" in str(statement) for statement in session.statements)
         assert "pg_try_advisory_xact_lock" in str(session.lock_statement[0])
         engine.dispose.assert_awaited_once()
         model.aclose.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+def test_query_endpoint_uses_ai_intent_fallback_for_plain_english_data_question():
+    async def run():
+        tenant_id = uuid4()
+        source_id = uuid4()
+        user = User(id=uuid4(), tenant_id=tenant_id, identity_provider="local", is_active=True)
+        session = FakeSession(_source(tenant_id, source_id))
+        classifier = MagicMock()
+        classifier.aclose = AsyncMock()
+        expected = QueryResponse(
+            query_id=uuid4(),
+            status="completed",
+            message="Returned 3 rows.",
+            ai_tokens_used=40,
+            generated_sql="SELECT ...",
+            data={"columns": [], "rows": [], "row_count": 3, "truncated": False},
+        )
+
+        async def current_user_override():
+            return user
+
+        async def session_override():
+            yield session
+
+        app.dependency_overrides[get_current_user] = current_user_override
+        app.dependency_overrides[get_db_session] = session_override
+        try:
+            with (
+                patch("app.api.v1.endpoints.queries.create_ai_provider", return_value=classifier),
+                patch(
+                    "app.api.v1.endpoints.queries.classify_question_with_ai",
+                    new=AsyncMock(return_value=(QuestionRoute.DATA, 4)),
+                ) as classify,
+                patch(
+                    "app.api.v1.endpoints.queries._run_query",
+                    new=AsyncMock(return_value=expected),
+                ) as run_query,
+                patch(
+                    "app.api.v1.endpoints.queries.acquire_tenant_query_slot",
+                    new=AsyncMock(return_value=True),
+                ),
+            ):
+                transport = httpx.ASGITransport(app=app)
+                async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                    response = await client.post(
+                        "/api/v1/queries",
+                        json={
+                            "data_source_id": str(source_id),
+                            "question": "Is there anyone living in Bothell?",
+                        },
+                    )
+        finally:
+            app.dependency_overrides.clear()
+
+        assert response.status_code == 200
+        assert response.json()["status"] == "completed"
+        assert response.json()["ai_tokens_used"] == 44
+        classify.assert_awaited_once()
+        run_query.assert_awaited_once()
+        assert run_query.await_args.args[3].id == source_id
+        classifier.aclose.assert_awaited_once()
 
     asyncio.run(run())
 

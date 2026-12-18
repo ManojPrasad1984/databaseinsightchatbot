@@ -62,6 +62,7 @@ security:
 
 limits:
   max_query_rows: 1000
+  max_schema_relations: 12
   max_concurrent_queries: 5
   max_ai_tokens_per_tenant_per_day: 100000
   duplicate_query_cache_ttl_seconds: 15

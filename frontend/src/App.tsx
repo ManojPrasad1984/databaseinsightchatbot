@@ -425,7 +425,7 @@ export function App({ auth }: { auth: AuthSession }) {
             <textarea value={question} onChange={(event) => setQuestion(event.target.value)} onKeyDown={handleQuestionKeyDown} placeholder="Ask a general question or ask about your data…" maxLength={2000} disabled={!identity || busy} aria-label="Question" />
             <div className="composer-bottomline">
               <div className="composer-hint"><span className="kbd">↵</span> to ask <span className="hint-separator">·</span> <span className="kbd">shift</span> + <span className="kbd">↵</span> for a new line</div>
-              <div className="composer-actions"><span className="char-count">{question.length}/2000</span><button type="button" className="run-button" onClick={() => void runQuery()} disabled={!identity || !question.trim() || busy}>{busy ? <LoaderCircle size={16} className="spin" /> : <Play size={15} fill="currentColor" />}{busy ? 'Working…' : 'Ask'}</button></div>
+              <div className="composer-actions"><span className="char-count">{question.length}/2000</span><button type="button" className="run-button" onClick={() => void runQuery()} disabled={!identity || !question.trim() || busy || sourceBusy}>{busy ? <LoaderCircle size={16} className="spin" /> : <Play size={15} fill="currentColor" />}{busy ? 'Working…' : sourceBusy ? 'Loading…' : 'Ask'}</button></div>
             </div>
           </section>
 

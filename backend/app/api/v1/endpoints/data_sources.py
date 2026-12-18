@@ -23,7 +23,11 @@ from app.providers.source_database import (
     settings_from_data_source,
     validate_source_host_policy,
 )
-from app.services.schema_catalog import persist_schema_snapshot, schema_fingerprint
+from app.services.schema_catalog import (
+    get_latest_schema_snapshot,
+    persist_schema_snapshot,
+    schema_fingerprint,
+)
 
 router = APIRouter(prefix="/data-sources", tags=["Data Sources"])
 
@@ -274,6 +278,18 @@ async def discover_data_source_schema(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Data source was not found.",
+        )
+
+    # Schema discovery is performed when the source is registered or explicitly
+    # refreshed. Serve the saved, tenant-scoped version on ordinary page loads
+    # instead of connecting to SQL Server and walking the full catalog again.
+    stored = await get_latest_schema_snapshot(session, user.tenant_id, source.id)
+    if stored is not None:
+        return SchemaDiscoveryResponse(
+            data_source_id=source.id,
+            snapshot_id=stored.id,
+            schema_hash=stored.schema_hash,
+            schema_metadata=stored.schema_json,
         )
 
     engine = None

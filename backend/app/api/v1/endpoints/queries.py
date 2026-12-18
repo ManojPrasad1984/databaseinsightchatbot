@@ -38,7 +38,11 @@ from app.services.schema_catalog import (
     schema_fingerprint,
     schema_snapshot_from_dict,
 )
-from app.services.question_routing import QuestionRoute, classify_question
+from app.services.question_routing import (
+    QuestionRoute,
+    classify_question,
+    classify_question_with_ai,
+)
 from app.services.query_response_cache import query_response_cache
 from app.services.schema_embeddings import (
     ensure_relation_embeddings,
@@ -152,13 +156,13 @@ async def ask_database(
         )
 
     route = classify_question(request.question)
+    if route == QuestionRoute.DATA and request.data_source_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Select a data source for questions about database records.",
+        )
     data_source = None
     if route == QuestionRoute.DATA:
-        if request.data_source_id is None:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail="Select a data source for questions about database records.",
-            )
         source_result = await session.execute(
             select(DataSource).where(
                 DataSource.id == request.data_source_id,
@@ -176,7 +180,7 @@ async def ask_database(
     cache_key = query_response_cache.key(
         user.tenant_id,
         user.id,
-        data_source.id if data_source else None,
+        request.data_source_id,
         request.question,
     )
 
@@ -214,9 +218,82 @@ async def ask_database(
                     detail="The query service is at its shared concurrency limit. Try again shortly.",
                     headers={"Retry-After": "1"},
                 )
-            if route == QuestionRoute.GENERAL:
-                return await _run_general_question(request, user, session, settings)
-            return await _run_query(request, user, session, data_source, settings)
+            resolved_route = route
+            intent_tokens = 0
+            if resolved_route == QuestionRoute.GENERAL and request.data_source_id is not None:
+                classifier_provider = None
+                try:
+                    classifier_config = settings.ai.model_copy(update={"max_tokens": 8})
+                    classifier_provider = create_ai_provider(classifier_config)
+                    selected_provider = os.environ.get(
+                        "AI_PROVIDER", settings.ai.provider
+                    ).strip().lower()
+                    token_budget = None
+                    if selected_provider in {"azure_openai", "openai"}:
+                        token_budget = TenantAITokenBudget(
+                            user.tenant_id,
+                            settings.limits.max_ai_tokens_per_tenant_per_day,
+                            get_session_factory(),
+                        )
+                    resolved_route, used_tokens = await classify_question_with_ai(
+                        request.question,
+                        classifier_provider,
+                        token_budget,
+                    )
+                    intent_tokens = used_tokens or 0
+                except (AIProviderError, TenantAITokenBudgetExceeded):
+                    # Preserve general-chat behavior if the optional intent
+                    # check is unavailable or the tenant budget is exhausted.
+                    resolved_route = QuestionRoute.GENERAL
+                finally:
+                    if classifier_provider is not None:
+                        try:
+                            await classifier_provider.aclose()
+                        except Exception:
+                            pass
+
+            if resolved_route == QuestionRoute.GENERAL:
+                response = await _run_general_question(request, user, session, settings)
+            else:
+                if request.data_source_id is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        detail="Select a data source for questions about database records.",
+                    )
+                resolved_source = data_source
+                if resolved_source is None:
+                    source_result = await session.execute(
+                        select(DataSource).where(
+                            DataSource.id == request.data_source_id,
+                            DataSource.tenant_id == user.tenant_id,
+                            DataSource.is_active.is_(True),
+                        )
+                    )
+                    resolved_source = source_result.scalar_one_or_none()
+                if resolved_source is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Data source was not found.",
+                    )
+                response = await _run_query(
+                    request, user, session, resolved_source, settings
+                )
+
+            if intent_tokens:
+                response.ai_tokens_used = (response.ai_tokens_used or 0) + intent_tokens
+                await _set_tenant_context(session, user.tenant_id)
+                history_result = await session.execute(
+                    select(QueryHistory).where(
+                        QueryHistory.id == response.query_id,
+                        QueryHistory.tenant_id == user.tenant_id,
+                        QueryHistory.user_id == user.id,
+                    )
+                )
+                history = history_result.scalar_one_or_none()
+                if history is not None:
+                    history.ai_tokens_used = response.ai_tokens_used
+                    await session.commit()
+            return response
 
     return await query_response_cache.get_or_create(
         cache_key,
@@ -426,6 +503,7 @@ async def _run_query(
             engine,
             source_settings.database_type,
             max_rows=settings.limits.max_query_rows,
+            max_schema_relations=settings.limits.max_schema_relations,
             embedding_provider=None,
             max_result_bytes=settings.limits.max_report_size_mb * 1024 * 1024,
             semantic_scores=semantic_scores,

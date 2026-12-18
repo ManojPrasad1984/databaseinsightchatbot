@@ -17,7 +17,10 @@ _STOP_WORDS = {
 
 def _tokens(value: str) -> list[str]:
     parts: list[str] = []
-    for item in _TOKEN.findall(value.lower()):
+    # Split PascalCase database identifiers before lowercasing so names such
+    # as SalesOrderDetail match ordinary English terms like "sales".
+    separated = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", value)
+    for item in _TOKEN.findall(separated.lower()):
         split = [token for token in item.split("_") if token]
         parts.extend(split)
     expanded = set(parts)
@@ -121,13 +124,13 @@ def retrieve_schema(
         if score:
             scored.append((score, index, relation))
 
-    scored.sort(key=lambda item: (-item[0], item[2].name))
+    scored.sort(key=lambda item: (-item[0], item[2].schema or "", item[2].name))
+    lexical_rank = {index: rank for rank, (_, index, _) in enumerate(scored)}
     if relation_embeddings is not None and query_embedding is not None:
         similarities = [
             _cosine_similarity(query_embedding, embedding)
             for embedding in relation_embeddings
         ]
-        lexical_rank = {index: rank for rank, (_, index, _) in enumerate(scored)}
         semantic_indices = [
             index for index, similarity in enumerate(similarities)
             if similarity >= min_similarity
@@ -148,9 +151,9 @@ def retrieve_schema(
             combined_scores,
             key=lambda index: (-combined_scores[index], relations[index].name),
         )
-        selected = [relations[index] for index in ranked_indices[:max_relations]]
+        seed_limit = max_relations if max_relations <= 2 else (max_relations + 1) // 2
+        selected = [relations[index] for index in ranked_indices[:seed_limit]]
     elif semantic_scores is not None:
-        lexical_rank = {index: rank for rank, (_, index, _) in enumerate(scored)}
         semantic_indices = [
             index
             for index, relation in enumerate(relations)
@@ -180,31 +183,60 @@ def retrieve_schema(
                 relations[index].name,
             ),
         )
-        selected = [relations[index] for index in ranked_indices[:max_relations]]
+        seed_limit = max_relations if max_relations <= 2 else (max_relations + 1) // 2
+        selected = [relations[index] for index in ranked_indices[:seed_limit]]
     else:
         if not scored:
             return relations if len(relations) <= max_relations else ()
-        selected = [item[2] for item in scored[:max_relations]]
-    selected_names = {relation.name for relation in selected}
-    relation_by_name = {relation.name: relation for relation in relations}
+        seed_limit = max_relations if max_relations <= 2 else (max_relations + 1) // 2
+        selected = [item[2] for item in scored[:seed_limit]]
 
-    # Include directly related tables so the model can construct joins.
-    for relation in tuple(selected):
+    def identity(relation: RelationMetadata) -> tuple[str, str]:
+        return ((relation.schema or "").casefold(), relation.name.casefold())
+
+    qualified = {identity(relation): index for index, relation in enumerate(relations)}
+    by_name: dict[str, list[int]] = {}
+    for index, relation in enumerate(relations):
+        by_name.setdefault(relation.name.casefold(), []).append(index)
+
+    adjacency: list[set[int]] = [set() for _ in relations]
+    for index, relation in enumerate(relations):
         for foreign_key in relation.foreign_keys:
-            referred = relation_by_name.get(foreign_key.referred_table)
-            if referred and referred.name not in selected_names and len(selected) < max_relations:
-                selected.append(referred)
-                selected_names.add(referred.name)
+            referred_schema = (foreign_key.referred_schema or relation.schema or "").casefold()
+            target = qualified.get((referred_schema, foreign_key.referred_table.casefold()))
+            if target is None:
+                matches = by_name.get(foreign_key.referred_table.casefold(), [])
+                if len(matches) == 1:
+                    target = matches[0]
+            if target is not None and target != index:
+                adjacency[index].add(target)
+                adjacency[target].add(index)
 
-    for relation in relations:
-        refers_to_selected = any(
-            foreign_key.referred_table in selected_names
-            for foreign_key in relation.foreign_keys
+    # Reserve half of the prompt budget for relevant join paths. Expand the
+    # strongest matching relations through at most three FK edges so a user
+    # can ask for a business concept without naming every table in the join.
+    selected_indices = [next(i for i, item in enumerate(relations) if item is rel) for rel in selected]
+    selected_ids = set(selected_indices)
+    frontier = [(index, 0) for index in selected_indices]
+    while frontier and len(selected_indices) < max_relations:
+        current, depth = frontier.pop(0)
+        if depth >= 3:
+            continue
+        neighbors = sorted(
+            adjacency[current] - selected_ids,
+            key=lambda index: (
+                lexical_rank.get(index, len(lexical_rank)),
+                relations[index].schema or "",
+                relations[index].name,
+            ),
         )
-        if refers_to_selected and relation.name not in selected_names:
-            if len(selected) >= max_relations:
+        for neighbor in neighbors:
+            if len(selected_indices) >= max_relations:
                 break
-            selected.append(relation)
-            selected_names.add(relation.name)
+            selected_ids.add(neighbor)
+            selected_indices.append(neighbor)
+            frontier.append((neighbor, depth + 1))
+
+    selected = [relations[index] for index in selected_indices]
 
     return tuple(selected)

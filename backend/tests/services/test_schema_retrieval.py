@@ -123,3 +123,49 @@ def test_semantic_retrieval_rejects_unrelated_vectors_for_large_schemas(snapshot
     )
 
     assert relations == ()
+
+
+def test_retrieval_expands_multi_hop_foreign_key_path_for_business_questions():
+    category = RelationMetadata("Production", "ProductCategory", "table", (), (), (), ())
+    subcategory = RelationMetadata(
+        "Production",
+        "ProductSubcategory",
+        "table",
+        (),
+        (),
+        (ForeignKeyMetadata(("ProductCategoryID",), "Production", "ProductCategory", ("ProductCategoryID",)),),
+        (),
+    )
+    product = RelationMetadata(
+        "Production",
+        "Product",
+        "table",
+        (),
+        (),
+        (ForeignKeyMetadata(("ProductSubcategoryID",), "Production", "ProductSubcategory", ("ProductSubcategoryID",)),),
+        (),
+    )
+    detail = RelationMetadata(
+        "Sales",
+        "SalesOrderDetail",
+        "table",
+        (),
+        (),
+        (
+            ForeignKeyMetadata(("ProductID",), "Production", "Product", ("ProductID",)),
+            ForeignKeyMetadata(("SalesOrderID",), "Sales", "SalesOrderHeader", ("SalesOrderID",)),
+        ),
+        (),
+    )
+    header = RelationMetadata("Sales", "SalesOrderHeader", "table", (), (), (), ())
+    schema = SchemaSnapshot("mssql", ("Production", "Sales"), (category, subcategory, product, detail, header))
+
+    relations = retrieve_schema(schema, "total sales revenue for each product category", max_relations=5)
+
+    assert {relation.name for relation in relations} == {
+        "ProductCategory",
+        "ProductSubcategory",
+        "Product",
+        "SalesOrderDetail",
+        "SalesOrderHeader",
+    }

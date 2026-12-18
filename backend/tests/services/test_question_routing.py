@@ -32,6 +32,9 @@ def test_general_questions_do_not_require_a_data_source(question):
         "Give me list of persons",
         "Give me a list of people",
         "Show me individuals",
+        "List 5 addresses located in Bothell",
+        "Find nearby locations in Bothell",
+        "Which folks live near Bothell?",
     ],
 )
 def test_clear_data_questions_are_sent_to_the_guarded_sql_path(question):
@@ -40,3 +43,27 @@ def test_clear_data_questions_are_sent_to_the_guarded_sql_path(question):
 
 def test_ambiguous_prompt_stays_out_of_database_path():
     assert classify_question("What is a good way to organize a project?") == QuestionRoute.GENERAL
+
+
+def test_ai_intent_fallback_understands_unfamiliar_data_wording():
+    import asyncio
+
+    from app.services.question_routing import classify_question_with_ai
+
+    class Provider:
+        last_token_count = 3
+
+        async def complete(self, messages):
+            assert "classify its intent only" in messages[0]["content"]
+            assert messages[1]["content"] == "Which folks live near Bothell?"
+            return "DATA"
+
+        async def aclose(self):
+            return None
+
+    route, tokens = asyncio.run(
+        classify_question_with_ai("Which folks live near Bothell?", Provider())
+    )
+
+    assert route == QuestionRoute.DATA
+    assert tokens == 3

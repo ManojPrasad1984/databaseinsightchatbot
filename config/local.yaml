@@ -18,6 +18,9 @@ database:
 search:
   provider: "postgresql"
   vector_enabled: true
+  embedding_provider: "openai"
+  embedding_model: "text-embedding-3-small"
+  embedding_dimensions: 768
 
 cache:
   provider: "memory"

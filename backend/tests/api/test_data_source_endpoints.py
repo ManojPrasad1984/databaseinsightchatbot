@@ -7,7 +7,7 @@ import httpx
 from app.api.authentication import get_current_user
 from app.api.dependencies import get_db_session
 from app.core.settings import get_settings
-from app.infrastructure.database.models import DataSource, User
+from app.infrastructure.database.models import DataSource, DataSourceSchemaSnapshot, User
 from app.main import app
 from app.providers.schema_discovery import SchemaSnapshot
 
@@ -28,6 +28,10 @@ class SourceSession:
     async def scalars(self, statement):
         self.statement = statement
         return [self.source] if self.source else []
+
+    async def scalar(self, statement):
+        self.statement = statement
+        return getattr(self, "schema_snapshot", None)
 
     async def commit(self):
         self.committed = True
@@ -267,28 +271,27 @@ def test_nonlocal_source_registration_requires_an_approved_host():
     asyncio.run(run())
 
 
-def test_schema_endpoint_discovers_and_persists_tenant_schema():
+def test_schema_endpoint_returns_saved_tenant_schema_without_rediscovery():
     async def run():
         tenant_id = uuid4()
         source_id = uuid4()
         snapshot_id = uuid4()
         user = User(id=uuid4(), tenant_id=tenant_id)
         session = SourceSession(_source(tenant_id, source_id))
-        engine = MagicMock()
-        engine.dispose = AsyncMock()
         snapshot = SchemaSnapshot("postgresql", ("public",), ())
+        session.schema_snapshot = DataSourceSchemaSnapshot(
+            id=snapshot_id,
+            tenant_id=tenant_id,
+            data_source_id=source_id,
+            schema_hash="schema-hash",
+            relation_count=0,
+            schema_json=snapshot.to_dict(),
+        )
         _overrides(user, session)
         try:
             with (
-                patch("app.api.v1.endpoints.data_sources.create_source_engine", return_value=engine),
-                patch(
-                    "app.api.v1.endpoints.data_sources.discover_source_schema",
-                    new=AsyncMock(return_value=snapshot),
-                ),
-                patch(
-                    "app.api.v1.endpoints.data_sources.persist_schema_snapshot",
-                    new=AsyncMock(return_value=snapshot_id),
-                ),
+                patch("app.api.v1.endpoints.data_sources.create_source_engine") as create_engine,
+                patch("app.api.v1.endpoints.data_sources.discover_source_schema") as discover_schema,
             ):
                 transport = httpx.ASGITransport(app=app)
                 async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -300,11 +303,12 @@ def test_schema_endpoint_discovers_and_persists_tenant_schema():
         payload = response.json()
         assert payload["snapshot_id"] == str(snapshot_id)
         assert payload["schema"]["dialect"] == "postgresql"
-        assert session.committed
-        assert "data_sources.tenant_id" in str(session.statement)
-        assert session.added[0].event_type == "data_source.schema_refreshed"
-        assert session.added[0].resource_id == source_id
-        engine.dispose.assert_awaited_once()
+        assert payload["schema_hash"] == "schema-hash"
+        assert "data_source_schema_snapshots.tenant_id" in str(session.statement)
+        assert not session.committed
+        assert session.added == []
+        create_engine.assert_not_called()
+        discover_schema.assert_not_called()
 
     asyncio.run(run())
 
