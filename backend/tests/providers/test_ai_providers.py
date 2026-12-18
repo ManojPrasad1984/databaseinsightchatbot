@@ -80,6 +80,7 @@ def test_cloud_chat_providers_format_requests_without_network(
     async def handler(request: httpx.Request):
         observed["url"] = str(request.url)
         observed["headers"] = request.headers
+        observed["body"] = __import__("json").loads(request.content)
         return httpx.Response(
             200,
             json={
@@ -109,6 +110,41 @@ def test_cloud_chat_providers_format_requests_without_network(
     assert expected_path in observed["url"]
     assert observed["headers"][expected_header]
     assert "test-key-never-print" not in observed["provider_repr"]
+    if azure:
+        assert observed["body"]["max_tokens"] == 2000
+    else:
+        assert observed["body"]["max_completion_tokens"] == 2000
+        assert "max_tokens" not in observed["body"]
+
+
+def test_reasoning_models_use_supported_chat_completion_parameters():
+    observed = {}
+
+    async def handler(request: httpx.Request):
+        observed["body"] = __import__("json").loads(request.content)
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "OK"}}]},
+        )
+
+    async def run():
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        provider = OpenAIChatProvider(
+            model="gpt-6-luna",
+            endpoint="https://api.openai.com/v1",
+            api_key=SecretStr("test-key-never-print"),
+            temperature=0,
+            max_tokens=10,
+            client=client,
+        )
+        try:
+            assert await provider.complete([{"role": "user", "content": "say OK"}]) == "OK"
+        finally:
+            await client.aclose()
+
+    asyncio.run(run())
+    assert observed["body"]["max_completion_tokens"] == 10
+    assert "temperature" not in observed["body"]
 
 
 def test_factory_resolves_api_key_from_environment_without_exposing_it():

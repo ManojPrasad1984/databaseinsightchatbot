@@ -10,7 +10,7 @@ class QuestionRoute(StrEnum):
 
 
 _DATA_ACTION = re.compile(
-    r"\b(show|list|find|count|sum|average|avg|total|compare|rank|top|highest|lowest|most|least|trend|breakdown|group|retrieve|select|latest|recent|how many|how much|which|give|tell me|what is|what was|what are|what were)\b",
+    r"\b(show|list|find|count|sum|average|avg|total|compare|rank|top|highest|lowest|most|least|trend|breakdown|group|retrieve|select|latest|recent|how many|how much|which|names? of|available|access to)\b",
     re.IGNORECASE,
 )
 _DATA_SUBJECT = re.compile(

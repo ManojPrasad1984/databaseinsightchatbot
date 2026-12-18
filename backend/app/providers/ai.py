@@ -162,9 +162,15 @@ class OpenAIChatProvider:
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": list(messages),
-            "temperature": self.temperature,
-            "max_tokens": self.max_tokens,
+            # OpenAI's current Chat Completions models require
+            # max_completion_tokens. Azure deployments retain max_tokens for
+            # compatibility with existing configured deployments.
+            ("max_tokens" if self.azure else "max_completion_tokens"): self.max_tokens,
         }
+        # Reasoning model families require their default sampling temperature.
+        # Sending temperature=0 is rejected by the API for these models.
+        if not self.model.casefold().startswith(("o1", "o3", "o4", "gpt-5", "gpt-6")):
+            payload["temperature"] = self.temperature
         if self.azure and self.api_version:
             payload.pop("model")
         try:

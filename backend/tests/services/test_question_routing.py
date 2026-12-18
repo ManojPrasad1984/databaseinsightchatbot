@@ -10,6 +10,8 @@ from app.services.question_routing import QuestionRoute, classify_question
         "What can you help me with?",
         "Explain how this application works",
         "What is machine learning?",
+        "What is a database index?",
+        "Explain how SQL Server indexes work",
     ],
 )
 def test_general_questions_do_not_require_a_data_source(question):
@@ -23,6 +25,7 @@ def test_general_questions_do_not_require_a_data_source(question):
         "How many rows are in each table?",
         "Which products had the highest revenue last quarter?",
         "Give the names of tables you have access to",
+        "What is the name of the ErrorLog table?",
         "List customers in the database",
     ],
 )

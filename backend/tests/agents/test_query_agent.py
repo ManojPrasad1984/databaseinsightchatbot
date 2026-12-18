@@ -106,6 +106,7 @@ def test_agent_retrieves_schema_validates_and_executes_generated_sql():
         assert result.data["rows"] == [{"id": 7}]
         assert result.schema_relations == ("customers",)
         assert "SELECT *" in provider.messages[0]["content"]
+        assert "TotalRows" in provider.messages[0]["content"]
         execution.assert_awaited_once_with(
             engine,
             "postgresql",
@@ -153,6 +154,24 @@ def test_agent_requests_clarification_when_model_cannot_answer():
         assert result.status == "clarification"
         assert result.data is None
         execution.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def test_agent_returns_validated_sql_when_execution_fails():
+    async def run():
+        provider = FixedProvider("SELECT id FROM customers")
+        engine = MagicMock()
+        engine.dialect.name = "postgresql"
+        execution = AsyncMock(side_effect=RuntimeError("database details stay hidden"))
+        agent = SchemaQueryAgent(provider, engine, "postgresql", max_rows=10)
+
+        with patch("app.agents.query_agent.execute_read_query", execution):
+            result = await agent.run("List customer ids", schema_snapshot())
+
+        assert result.status == "error"
+        assert result.generated_sql == "SELECT id FROM customers LIMIT 11"
+        assert "database details stay hidden" not in result.message
 
     asyncio.run(run())
 

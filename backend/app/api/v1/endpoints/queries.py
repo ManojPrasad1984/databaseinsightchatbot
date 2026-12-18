@@ -278,10 +278,24 @@ async def _run_general_question(
     except AIProviderError:
         history.execution_status = "error"
         history.error_code = "chat_provider_unavailable"
-        message = (
-            "The configured AI provider is unavailable. For local chat, start Ollama and "
-            "download the configured model, then try again."
-        )
+        selected_provider = os.environ.get("AI_PROVIDER", settings.ai.provider).strip().lower()
+        if selected_provider == "ollama":
+            message = (
+                "The configured Ollama provider is unavailable. Start Ollama and download "
+                "the configured model, then try again."
+            )
+        elif selected_provider == "openai":
+            message = (
+                "The OpenAI request failed. Check the model name, API project access, "
+                "and billing configuration, then try again."
+            )
+        elif selected_provider == "azure_openai":
+            message = (
+                "The Azure OpenAI request failed. Check the deployment name, endpoint, "
+                "and API access, then try again."
+            )
+        else:
+            message = "The configured AI provider is unavailable. Check its local configuration and try again."
         response_status = "error"
     except TenantAITokenBudgetExceeded:
         history.execution_status = "budget_exceeded"
